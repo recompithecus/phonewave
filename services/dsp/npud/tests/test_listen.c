@@ -17,7 +17,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-static char g_dir[] = "/tmp/npud-listen-test.XXXXXX";
+static char g_dir[96];
 
 static void sock_path(char *out, size_t cap, const char *name)
 {
@@ -38,11 +38,14 @@ static int connect_path(const char *path)
 	return fd;
 }
 
+/* This process's group by name, or NULL when it has no name (a build
+ * sandbox): then the test checks the mode only. */
 static const char *own_group(void)
 {
 	struct group *gr = getgrgid(getegid());
-	assert(gr);
-	return gr->gr_name;
+	if (!gr)
+		printf("test_listen: gid %u has no name, group not checked\n", (unsigned)getegid());
+	return gr ? gr->gr_name : NULL;
 }
 
 static void test_path_mode_and_group(void)
@@ -199,6 +202,8 @@ static void test_abstract(void)
 
 int main(void)
 {
+	const char *tmp = getenv("TMPDIR");
+	snprintf(g_dir, sizeof(g_dir), "%s/npud-listen-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
 	assert(mkdtemp(g_dir));
 	test_path_mode_and_group();
 	test_path_passes_fds();
