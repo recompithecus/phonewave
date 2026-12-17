@@ -12,11 +12,18 @@ npud: npud.c npud-listen.c npud-listen.h fsr4-graph.c fsr4-graph.h fg-graph.c fg
 npud-test: npud-test.c npud-proto.h
 	$(CROSS_CC) $(NPUD_CFLAGS) -o $@ npud-test.c $(NPUD_LDFLAGS)
 
+# Host tests: no QNN headers, no NPU.
+tests/test_listen: tests/test_listen.c npud-listen.c npud-listen.h
+	$(CC) -O2 -Wall -Wextra -Werror -std=gnu11 -o $@ tests/test_listen.c npud-listen.c
+
+check: tests/test_listen
+	./tests/test_listen
+
 install: npud
 	install -Dm755 npud "$(DESTDIR)/usr/bin/npud"
 	install -Dm644 npud.service "$(DESTDIR)/usr/lib/systemd/system/npud.service"
 
 clean:
-	rm -f npud npud-test
+	rm -f npud npud-test tests/test_listen
 
-.PHONY: all install clean
+.PHONY: all check install clean
