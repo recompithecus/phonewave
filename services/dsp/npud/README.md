@@ -2,10 +2,28 @@
 
 Hexagon NPU inference daemon for Qualcomm Snapdragon SoCs (QNN HTP over FastRPC).
 
-Listens on abstract Unix socket `@denial-npud`, compiles and caches QNN HTP
+Listens on abstract Unix socket `@denial-npud` and on `/run/npud/socket`, compiles and caches QNN HTP
 context binaries in `/var/cache/npud`, allocates zero-copy `/dev/dma_heap/system`
 dma-bufs shared via `SCM_RIGHTS`, executes graphs via a shared-memory futex
 doorbell, and manages HTP burst power voting with automatic idle release.
+
+## Sockets
+
+npud serves the same protocol on two sockets:
+
+- `@denial-npud`, the abstract socket. Any local process may connect.
+- `/run/npud/socket` (`--socket PATH`; `--socket ''` turns it off), mode
+  0660, group `fastrpc` (`--socket-group GROUP`). It is for clients in
+  sandboxes that block abstract sockets, for example a Landlock scope
+  (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, `EPERM`) or a separate network
+  namespace. npud.service makes `/run/npud` with `RuntimeDirectory=npud`.
+  When the bind fails (no directory, unknown group, another npud listens),
+  npud logs it and listens on `@denial-npud` only.
+
+Clients receive dma-buf fds through `SCM_RIGHTS`, so a proxy that forwards
+bytes between the two sockets does not work. A client tries the path first,
+then the abstract name. `npud-test` connects to the path that `NPUD_SOCKET`
+names. `make check` runs the socket tests on the build host.
 
 ## Built-in models
 
