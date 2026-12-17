@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "fsr4-graph.h"
 #include "fg-graph.h"
+#include "npud-listen.h"
 #include "npud-proto.h"
 
 #include <dlfcn.h>
@@ -1302,29 +1303,26 @@ static int init_qnn(void)
 	return 0;
 }
 
-static int listen_abstract(const char *name)
+/* Accepts one connection on lfd into a free client slot. */
+static void accept_client(int lfd, struct client *clients)
 {
-	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (fd < 0)
-		return -errno;
-	struct sockaddr_un addr;
-	memset(&addr, 0, sizeof(addr));
-	addr.sun_family = AF_UNIX;
-	size_t nlen = strlen(name);
-	addr.sun_path[0] = '\0';
-	memcpy(addr.sun_path + 1, name, nlen);
-	socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + nlen);
-	if (bind(fd, (struct sockaddr *)&addr, alen) < 0) {
-		int e = -errno;
-		close(fd);
-		return e;
+	int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+	if (cfd < 0)
+		return;
+	int slot = -1;
+	for (int i = 0; i < MAX_CLIENTS; i++) {
+		if (clients[i].fd < 0) {
+			slot = i;
+			break;
+		}
 	}
-	if (listen(fd, MAX_CLIENTS) < 0) {
-		int e = -errno;
-		close(fd);
-		return e;
+	if (slot < 0) {
+		fprintf(stderr, "npud: too many clients, rejecting\n");
+		close(cfd);
+	} else {
+		clients[slot].fd = cfd;
+		fprintf(stderr, "npud: client connected (slot %d)\n", slot);
 	}
-	return fd;
 }
 
 int main(int argc, char **argv)
@@ -1353,7 +1351,7 @@ int main(int argc, char **argv)
 	if (init_qnn() < 0)
 		return 1;
 
-	int lfd = listen_abstract(NPUD_SOCK_NAME);
+	int lfd = npud_listen_abstract(NPUD_SOCK_NAME, MAX_CLIENTS);
 	if (lfd < 0) {
 		fprintf(stderr, "npud: bind @%s failed: %s\n",
 			NPUD_SOCK_NAME, strerror(-lfd));
@@ -1403,25 +1401,8 @@ int main(int argc, char **argv)
 		if (pr == 0)
 			continue;
 
-		if (pfds[0].revents & POLLIN) {
-			int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
-			if (cfd >= 0) {
-				int slot = -1;
-				for (int i = 0; i < MAX_CLIENTS; i++) {
-					if (clients[i].fd < 0) {
-						slot = i;
-						break;
-					}
-				}
-				if (slot < 0) {
-					fprintf(stderr, "npud: too many clients, rejecting\n");
-					close(cfd);
-				} else {
-					clients[slot].fd = cfd;
-					fprintf(stderr, "npud: client connected (slot %d)\n", slot);
-				}
-			}
-		}
+		if (pfds[0].revents & POLLIN)
+			accept_client(lfd, clients);
 
 		for (nfds_t k = 1; k < nfds; k++) {
 			if (!(pfds[k].revents & (POLLIN | POLLHUP | POLLERR)))
