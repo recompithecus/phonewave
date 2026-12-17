@@ -1,7 +1,8 @@
 /* npud: Hexagon NPU daemon for live FSR 4.1.1 INT8 upscaling.
  *
- * Listens on abstract Unix socket "\0denial-fsr4-npu", compiles/caches QNN HTP
- * graphs for arbitrary output resolutions (tw, th divisible by 4), allocates
+ * Listens on abstract Unix socket "\0denial-npud" and on /run/npud/socket
+ * (npud-listen.c), compiles/caches QNN HTP graphs for arbitrary output
+ * resolutions (tw, th divisible by 4), allocates
  * zero-copy /dev/dma_heap/system dma-bufs shared with the client via
  * SCM_RIGHTS, and manages HTP burst power voting with idle release.
  */
@@ -104,6 +105,8 @@ static void (*g_remote_register_buf)(void *buf, int size, int fd) = NULL;
 static char g_cache_dir[512] = "/var/cache/npud";
 /* Set from the command line (main). */
 static const char *g_fsr4_weights, *g_fg_weights, *g_qnn_dir;
+/* The filesystem socket and its group; --socket '' turns it off. */
+static const char *g_sock_path = NPUD_SOCK_PATH, *g_sock_group = "fastrpc";
 
 static void on_sig(int sig)
 {
@@ -1303,6 +1306,20 @@ static int init_qnn(void)
 	return 0;
 }
 
+/* Listens on the filesystem socket next to the abstract one, for clients
+ * in sandboxes that block abstract sockets. npud runs without it when the
+ * bind fails (no directory, unknown group): the abstract socket stays. */
+static void listen_path_or_warn(struct npud_path_listener *pl)
+{
+	pl->fd = -1;
+	if (!g_sock_path[0])
+		return;
+	int rc = npud_listen_path(pl, g_sock_path, g_sock_group, MAX_CLIENTS);
+	if (rc < 0)
+		fprintf(stderr, "npud: bind %s (group %s) failed: %s; listening on @%s only\n",
+			g_sock_path, g_sock_group, strerror(-rc), NPUD_SOCK_NAME);
+}
+
 /* Accepts one connection on lfd into a free client slot. */
 static void accept_client(int lfd, struct client *clients)
 {
@@ -1327,7 +1344,8 @@ static void accept_client(int lfd, struct client *clients)
 
 int main(int argc, char **argv)
 {
-	/* npud [--cache DIR] [--qnn DIR] [--fsr4-weights FILE] [--fg-weights FILE] */
+	/* npud [--cache DIR] [--qnn DIR] [--fsr4-weights FILE] [--fg-weights FILE]
+	 *      [--socket PATH] [--socket-group GROUP] */
 	for (int i = 1; i < argc; i += 2) {
 		if (i + 1 >= argc)
 			goto usage;
@@ -1339,6 +1357,10 @@ int main(int argc, char **argv)
 			g_fsr4_weights = argv[i + 1];
 		else if (!strcmp(argv[i], "--fg-weights"))
 			g_fg_weights = argv[i + 1];
+		else if (!strcmp(argv[i], "--socket"))
+			g_sock_path = argv[i + 1];
+		else if (!strcmp(argv[i], "--socket-group"))
+			g_sock_group = argv[i + 1];
 		else
 			goto usage;
 	}
@@ -1357,8 +1379,11 @@ int main(int argc, char **argv)
 			NPUD_SOCK_NAME, strerror(-lfd));
 		return 1;
 	}
-	fprintf(stderr, "npud: ready on @%s (cache: %s)\n",
-		NPUD_SOCK_NAME, g_cache_dir);
+	struct npud_path_listener pl;
+	listen_path_or_warn(&pl);
+	fprintf(stderr, "npud: ready on @%s%s%s (cache: %s)\n",
+		NPUD_SOCK_NAME, pl.fd >= 0 ? " and " : "", pl.fd >= 0 ? pl.path : "",
+		g_cache_dir);
 
 	struct client clients[MAX_CLIENTS];
 	for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -1368,11 +1393,15 @@ int main(int argc, char **argv)
 	}
 
 	while (!g_stop) {
-		struct pollfd pfds[1 + MAX_CLIENTS];
-		int idx_map[1 + MAX_CLIENTS];
+		struct pollfd pfds[2 + MAX_CLIENTS];
+		int idx_map[2 + MAX_CLIENTS];
 		nfds_t nfds = 0;
 
+		/* poll ignores a negative fd: no filesystem socket. */
 		pfds[nfds].fd = lfd;
+		pfds[nfds].events = POLLIN;
+		idx_map[nfds++] = -1;
+		pfds[nfds].fd = pl.fd;
 		pfds[nfds].events = POLLIN;
 		idx_map[nfds++] = -1;
 
@@ -1403,8 +1432,10 @@ int main(int argc, char **argv)
 
 		if (pfds[0].revents & POLLIN)
 			accept_client(lfd, clients);
+		if (pfds[1].revents & POLLIN)
+			accept_client(pl.fd, clients);
 
-		for (nfds_t k = 1; k < nfds; k++) {
+		for (nfds_t k = 2; k < nfds; k++) {
 			if (!(pfds[k].revents & (POLLIN | POLLHUP | POLLERR)))
 				continue;
 			int i = idx_map[k];
@@ -1423,6 +1454,7 @@ int main(int argc, char **argv)
 		}
 	}
 	close(lfd);
+	npud_close_path(&pl);
 	set_burst(0);
 	if (g_has_perf && g_perf.destroyPowerConfigId)
 		g_perf.destroyPowerConfigId(g_power_id);
@@ -1433,6 +1465,7 @@ int main(int argc, char **argv)
 	fprintf(stderr, "npud: shutdown complete\n");
 	return 0;
 usage:
-	fprintf(stderr, "usage: npud [--cache DIR] [--qnn DIR] [--fsr4-weights FILE] [--fg-weights FILE]\n");
+	fprintf(stderr, "usage: npud [--cache DIR] [--qnn DIR] [--fsr4-weights FILE] [--fg-weights FILE]\n"
+			"            [--socket PATH] [--socket-group GROUP]\n");
 	return 2;
 }
