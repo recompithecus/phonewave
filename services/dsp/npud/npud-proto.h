@@ -1,7 +1,10 @@
 /* Shared wire protocol between npud (Phonewave) and clients
  * (denial-ffx Vulkan layer, test tools, future NPU services).
  *
- * Transport: abstract AF_UNIX SOCK_STREAM socket "\0denial-npud".
+ * Transport: AF_UNIX SOCK_STREAM. npud listens on the abstract socket
+ * "\0denial-npud" and on the filesystem socket /run/npud/socket (mode 0660,
+ * group fastrpc), for clients in sandboxes that block abstract sockets.
+ * Both sockets serve the same protocol.
  * All fields are little-endian fixed-width integers (same ABI for
  * aarch64 and x86_64 clients).
  */
@@ -11,6 +14,7 @@
 #include <stdint.h>
 
 #define NPUD_SOCK_NAME         "denial-npud"
+#define NPUD_SOCK_PATH         "/run/npud/socket"
 #define NPUD_PROTO_VERSION     2u
 #define NPUD_FSR4_WEIGHTS_SIZE 131072u /* 128 KB FSR4UPSCALER_InitializerBuffer */
 #define NPUD_MAX_SLOTS         8u
