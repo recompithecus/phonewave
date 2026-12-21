@@ -1,0 +1,78 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.denialwm.Speech1: dictation for Denial.
+  Bus name org.denialwm.Speech, object /org/denialwm/Speech, session bus.
+
+  Start opens the microphone and runs the engine stack (speechd/engines.toml)
+  in order; a failing entry hands the same audio to the next one. Every
+  signal carries the session number Start returned.
+-->
+<node>
+  <interface name="org.denialwm.Speech1">
+    <!-- options: silence_timeout_ms (u, >= 1000, default 8000),
+         partial_interval_ms (u, 50..2000, default 200). Unknown keys are
+         refused. Errors: org.denialwm.Speech1.Error.Busy, .InvalidArgs,
+         .Config. -->
+    <method name="Start">
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="session" type="u" direction="out"/>
+    </method>
+    <!-- Closes the mic; every phrase heard arrives as Final. -->
+    <method name="Stop"/>
+    <!-- Closes the mic; drops the phrase still open. Finals already sent stay. -->
+    <method name="Cancel"/>
+
+    <!-- idle, starting, listening, finishing -->
+    <property name="State" type="s" access="read"/>
+    <!-- The running session, 0 when idle. -->
+    <property name="Session" type="u" access="read"/>
+    <!-- The engine entry serving the running session ("" when idle). -->
+    <property name="ActiveEngine" type="s" access="read"/>
+    <!-- The engine stack of the last Start, in fallback order. -->
+    <property name="Engines" type="as" access="read"/>
+
+    <!-- Words heard so far in a phrase the engine may still change. -->
+    <signal name="Partial">
+      <arg name="session" type="u"/>
+      <arg name="phrase" type="u"/>
+      <arg name="text" type="s"/>
+      <arg name="engine" type="s"/>
+    </signal>
+    <!-- A finished phrase, to insert at the caret. Once per phrase. -->
+    <signal name="Final">
+      <arg name="session" type="u"/>
+      <arg name="phrase" type="u"/>
+      <arg name="text" type="s"/>
+      <arg name="engine" type="s"/>
+    </signal>
+    <!-- Mic level, RMS 0.0..1.0, one per 60 ms. -->
+    <signal name="Level">
+      <arg name="session" type="u"/>
+      <arg name="level" type="d"/>
+    </signal>
+    <!-- The serving entry failed with code; "to" took over with the same audio. -->
+    <signal name="EngineChanged">
+      <arg name="session" type="u"/>
+      <arg name="from" type="s"/>
+      <arg name="to" type="s"/>
+      <arg name="code" type="s"/>
+      <arg name="message" type="s"/>
+    </signal>
+    <!-- Only when the session cannot go on: mic-unavailable, or every entry
+         failed (code of the last entry: no-model, engine-unreachable,
+         engine-timeout, engine-auth, engine-rate-limited,
+         engine-server-error, engine-failed, no-engine; message lists each
+         entry). EngineChanged carries the same codes. -->
+    <signal name="Error">
+      <arg name="session" type="u"/>
+      <arg name="code" type="s"/>
+      <arg name="message" type="s"/>
+    </signal>
+    <!-- stopped, cancelled, silence, error -->
+    <signal name="Stopped">
+      <arg name="session" type="u"/>
+      <arg name="reason" type="s"/>
+    </signal>
+  </interface>
+</node>
