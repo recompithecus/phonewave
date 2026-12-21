@@ -50,7 +50,9 @@ const CRASH_LIMIT: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
 /// Where the kernel lists remote processors.
 const REMOTEPROC: &str = "/sys/class/remoteproc";
-const LINK: &str = "rmnet_data0";
+/// The session link. Not `rmnet*`: NetworkManager leaves links with that name
+/// to ModemManager, and makes a Generic device of any other (DESIGN.md, Mobile data).
+const LINK: &str = "cell0";
 const MUX_ID: u8 = 1;
 const ROUTE_METRIC: u32 = 10000;
 const FIRST_RETRY: Duration = Duration::from_secs(2);

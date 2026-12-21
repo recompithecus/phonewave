@@ -137,11 +137,11 @@ One internet session on mux 1. The proven sequence:
 1. DPM open port: embedded endpoint 1, rx 2, tx 24 (device config).
 2. WDA data format: raw IP, QMAPv5 both ways, 16 datagrams of 8192 bytes
    (device config).
-3. rmnet: `rmnet_data0` on `rmnet_ipa0`, mux 1, deaggregation and MAPv5
+3. rmnet: `cell0` on `rmnet_ipa0`, mux 1, deaggregation and MAPv5
    checksums on.
 4. WDS: bind the mux port, IPv4, start network with the APN, read the current
    settings.
-5. dmail sets address, MTU and routes on `rmnet_data0` over rtnetlink.
+5. dmail sets address, MTU and routes on `cell0` over rtnetlink.
 
 **dmail owns `rmnet_data0`.** NetworkManager passes rmnet links only to its
 ModemManager plugin. Tested on aston (NetworkManager 1.56.1): it logged

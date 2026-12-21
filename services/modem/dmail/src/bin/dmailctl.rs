@@ -544,7 +544,8 @@ async fn send(number: &str, text: &str) -> Result {
     Ok(())
 }
 
-const LINK: &str = "rmnet_data0";
+/// The session link, the same name dmail gives it.
+const LINK: &str = "cell0";
 const MUX_ID: u8 = 1;
 const METRIC: u32 = 10000;
 
