@@ -85,8 +85,8 @@ fn read(folder: &Path) -> Result<Installed, String> {
             }
         }
         "vosk" => {
-            if !folder.join("conf").is_dir() {
-                return Err(format!("{} has no conf/", folder.display()));
+            if !crate::vosk::is_model_dir(folder) {
+                return Err(format!("{} has no final.mdl", folder.display()));
             }
             if m.languages.is_empty() {
                 return Err("vosk needs languages".into());

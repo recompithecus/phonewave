@@ -24,6 +24,13 @@ pub struct Vosk {
     scaled: Vec<f32>,
 }
 
+/// True for a Vosk model folder: the current layout (`am/final.mdl`,
+/// `conf/`) or the old flat one (`final.mdl` at the top, as in the small
+/// Portuguese model).
+pub fn is_model_dir(dir: &std::path::Path) -> bool {
+    dir.join("am/final.mdl").is_file() || dir.join("final.mdl").is_file()
+}
+
 /// The `text` (or `partial`) field of a Vosk JSON result.
 pub fn field(json: &str, key: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
@@ -54,7 +61,7 @@ impl Vosk {
         if let Some(model) = &self.model {
             return Ok(Arc::clone(model));
         }
-        if !self.model_dir.join("conf").is_dir() && !self.model_dir.join("am").is_dir() {
+        if !is_model_dir(&self.model_dir) {
             return Err(EngineError::NoModel(format!(
                 "no Vosk model in {}",
                 self.model_dir.display()
@@ -150,6 +157,19 @@ impl Engine for Vosk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_model_layouts_count() {
+        let dir = std::env::temp_dir().join(format!("speechd-vosk-layout-{}", std::process::id()));
+        for (sub, file) in [("new", "am/final.mdl"), ("flat", "final.mdl")] {
+            let p = dir.join(sub).join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"m").unwrap();
+            assert!(is_model_dir(&dir.join(sub)), "{sub}");
+        }
+        assert!(!is_model_dir(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn json_fields_are_read_and_trimmed() {

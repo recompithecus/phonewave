@@ -42,10 +42,7 @@ fn vosk_hears_the_clip_in_phrases_with_partials() {
     }
     let all = finals.join(" ").to_lowercase();
     eprintln!("finals: {finals:?}, partials: {partials}");
-    assert!(
-        all.contains("tried") && all.contains("better"),
-        "{all}"
-    );
+    assert!(all.contains("tried") && all.contains("better"), "{all}");
     assert!(
         finals.len() >= 2,
         "the clip has pauses, so more than one phrase"

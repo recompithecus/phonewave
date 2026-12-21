@@ -72,7 +72,7 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                 progress: None,
             }),
             EngineSpec::Vosk { model_dir, .. } => {
-                model_dir.join("conf").is_dir().then(|| ModelInfo {
+                crate::vosk::is_model_dir(model_dir).then(|| ModelInfo {
                     id: entry.name.clone(),
                     name: installed
                         .iter()
