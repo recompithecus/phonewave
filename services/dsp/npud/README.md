@@ -2,10 +2,63 @@
 
 Hexagon NPU inference daemon for Qualcomm Snapdragon SoCs (QNN HTP over FastRPC).
 
-Listens on abstract Unix socket `@denial-npud`, compiles and caches QNN HTP
+Listens on abstract Unix socket `@denial-npud` and on `/run/npud/socket`, compiles and caches QNN HTP
 context binaries in `/var/cache/npud`, allocates zero-copy `/dev/dma_heap/system`
 dma-bufs shared via `SCM_RIGHTS`, executes graphs via a shared-memory futex
 doorbell, and manages HTP burst power voting with automatic idle release.
+
+## Sockets
+
+npud serves the same protocol on two sockets:
+
+- `@denial-npud`, the abstract socket. Any local process may connect.
+- `/run/npud/socket` (`--socket PATH`; `--socket ''` turns it off), mode
+  0660, group `fastrpc` (`--socket-group GROUP`). It is for clients in
+  sandboxes that block abstract sockets, for example a Landlock scope
+  (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, `EPERM`) or a separate network
+  namespace. npud.service makes `/run/npud` with `RuntimeDirectory=npud`.
+  When the bind fails (no directory, unknown group, another npud listens),
+  npud logs it and listens on `@denial-npud` only.
+
+Clients receive dma-buf fds through `SCM_RIGHTS`, so a proxy that forwards
+bytes between the two sockets does not work. A client tries the path first,
+then the abstract name. `npud-test` connects to the path that `NPUD_SOCKET`
+names. `make check` runs the socket and context-request tests on the build host.
+
+## Context binaries (protocol 3)
+
+Besides its own graphs, npud runs prebuilt QNN context binaries, for
+clients such as OCR that must not link QNN themselves:
+
+- `CTX_LOAD` loads `NAME.bin` from an allowed model directory
+  (`--models DIR`, repeatable; default `/var/lib/npud/models`), an
+  absolute path inside one, or a file descriptor of such a file. npud reads
+  the graph's inputs and outputs with libQnnSystem and answers with their
+  names, types, shapes and quantisation, and one dma-buf per tensor
+  (`SCM_RIGHTS`).
+- `CTX_RUN` runs the graph on the data the client wrote into the input
+  dma-bufs; `CTX_UNLOAD` frees the context. Closing the connection unloads
+  all of a client's contexts.
+- While a game holds an FSR 4 or frame-generation session, `CTX_LOAD` and
+  `CTX_RUN` answer `-EBUSY` at once, so a client can fall back to the CPU.
+
+The wire format is in `npud-proto.h`. Clients send `PING` first and use
+these ops only when `version >= 3`. `npud-ctx-test MODEL [RUNS]` loads a
+model, prints its tensors and times runs.
+
+## Source files
+
+| File | Holds |
+|---|---|
+| `npud.c` | command line, poll loop, request dispatch |
+| `npud-listen.c` | the two listening sockets |
+| `npud-qnn.c` | QNN backend and device, burst power vote, dma-buf tensors |
+| `npud-session.c` | session slots, doorbell thread, teardown |
+| `npud-fsr4.c`, `npud-fg.c` | FSR 4 and frame-generation sessions and their graph caches |
+| `npud-ctx.c` | prebuilt context binaries: CTX_LOAD, CTX_RUN, CTX_UNLOAD |
+| `npud-ctx-path.c` | CTX_LOAD payloads, allowed model directories, tensor sizes (no QNN; `tests/test_ctx.c`) |
+| `npud-util.c`, `npud-io.h` | clocks, hashing, socket I/O (no QNN) |
+| `npud-core.h` | declarations the daemon's files share (clients use `npud-proto.h`) |
 
 ## Built-in models
 
