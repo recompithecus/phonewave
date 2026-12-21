@@ -127,6 +127,8 @@ enum Event {
     Ims(Registration),
     /// The IPv4 routing table changed.
     Routes,
+    /// NetworkManager came on the bus, or back.
+    NetworkManager,
     Command(Command),
     ModemGone,
     Retry,
@@ -411,6 +413,11 @@ impl Daemon<'_> {
         ];
         let ims_tx = tx.clone();
         let events = tx.clone();
+        tasks.push(watch_networkmanager(
+            self.ex,
+            self.bus.connection().clone(),
+            tx.clone(),
+        ));
         match RouteWatch::new() {
             Ok(routes) => tasks.push(watch_routes(self.ex, routes, tx)),
             Err(e) => log(format!("following routes: {e}")),
@@ -431,6 +438,7 @@ impl Daemon<'_> {
             dns: Vec::new(),
             dns_default: None,
             setup: None,
+            live: None,
             bus: self.bus.connection().clone(),
             calls: Vec::new(),
             ims: Registration::Off,
@@ -494,6 +502,7 @@ impl Daemon<'_> {
                 Event::Gnss(msg) => life.on_gnss(self, msg).await,
                 Event::Ims(r) => life.on_ims(self, &mut props, r).await,
                 Event::Routes => life.follow_routes(self).await,
+                Event::NetworkManager => life.networkmanager_started(self).await,
                 Event::Command(Command::Restart(reply)) => {
                     if !life.calls.is_empty() {
                         let _ = reply.try_send(Err(Error::NotReady("a call is on".into())));
@@ -959,6 +968,35 @@ fn wait_crashed(state: &Path, cancel: &std::os::fd::OwnedFd) -> std::io::Result<
 }
 
 /// Reports changes to the routing table, for cellular DNS.
+/// Tells the core each time NetworkManager takes its bus name: at a start
+/// after dmail's, and at each restart.
+fn watch_networkmanager(
+    ex: &LocalExecutor<'static>,
+    bus: zbus::Connection,
+    tx: Sender<Event>,
+) -> Task<()> {
+    ex.spawn(async move {
+        let changes = match zbus::fdo::DBusProxy::new(&bus).await {
+            Ok(proxy) => {
+                proxy
+                    .receive_name_owner_changed_with_args(&[(0, nm::NAME)])
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let mut changes = match changes {
+            Ok(changes) => changes,
+            Err(e) => return log(format!("following NetworkManager: {e}")),
+        };
+        while let Some(change) = changes.next().await {
+            let started = change.args().is_ok_and(|a| a.new_owner().is_some());
+            if started && tx.send(Event::NetworkManager).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
 fn watch_routes(ex: &LocalExecutor<'static>, routes: RouteWatch, tx: Sender<Event>) -> Task<()> {
     ex.spawn(async move {
         loop {
@@ -1011,6 +1049,9 @@ struct Life {
     dns_default: Option<bool>,
     /// Who set the running session's link up.
     setup: Option<nm::Setup>,
+    /// The running session's settings, for NetworkManager when it starts
+    /// later.
+    live: Option<data::Session>,
     /// The system bus, for NetworkManager.
     bus: zbus::Connection,
     /// The modem's calls.
@@ -1540,6 +1581,7 @@ impl Life {
         }
         let setup = self.hand_over(&s).await;
         self.setup = Some(setup);
+        self.live = Some(s.clone());
         if setup.by_dmail() {
             self.set_addresses(&s).map_err(net)?;
         }
@@ -1576,16 +1618,54 @@ impl Life {
     }
 
     /// The session's addresses and default routes, where dmail sets them.
+    /// Ones the link still has are kept: NetworkManager may leave them when
+    /// it fails to take a running session.
     fn set_addresses(&self, s: &data::Session) -> std::io::Result<()> {
+        let kept = |r: std::io::Result<()>| match r {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            r => r,
+        };
         if let Some(v4) = &s.v4 {
-            self.netlink.add_address(LINK, v4.address, v4.prefix)?;
-            self.netlink.add_default_route(LINK, ROUTE_METRIC)?;
+            kept(self.netlink.add_address(LINK, v4.address, v4.prefix))?;
+            kept(self.netlink.add_default_route(LINK, ROUTE_METRIC))?;
         }
         if let Some(v6) = &s.v6 {
-            self.netlink.add_address6(LINK, v6.address, v6.prefix)?;
-            self.netlink.add_default_route6(LINK, ROUTE_METRIC)?;
+            kept(self.netlink.add_address6(LINK, v6.address, v6.prefix))?;
+            kept(self.netlink.add_default_route6(LINK, ROUTE_METRIC))?;
         }
         Ok(())
+    }
+
+    /// NetworkManager came on the bus, or back: it gets the running session,
+    /// so the link is metered without waiting for the next one. Where it
+    /// does not take it, dmail sets the link up (again) itself.
+    async fn networkmanager_started(&mut self, d: &Daemon<'_>) {
+        if !nm::Setup::hand_over_when_started(self.setup) {
+            return;
+        }
+        let Some(s) = self.live.clone() else {
+            return;
+        };
+        let before = self.setup;
+        let setup = self.hand_over(&s).await;
+        self.setup = Some(setup);
+        self.dns_default = None;
+        if setup.by_dmail() {
+            if let Err(e) = self.set_addresses(&s) {
+                log(format!("{LINK}: {e}"));
+            }
+            if let Ok(index) = netlink::index(LINK)
+                && let Err(e) = resolved::set_link(d.bus.connection(), index, &self.dns).await
+            {
+                log(format!("cellular DNS: {e}"));
+            }
+            self.follow_routes(d).await;
+        }
+        if before != Some(setup) {
+            log(format!(
+                "NetworkManager started: {setup:?} sets {LINK} up now"
+            ));
+        }
     }
 
     /// Opens and frames the data port, once per modem life; the data session
@@ -1681,6 +1761,7 @@ impl Life {
     /// Stops the session, if there is one, and removes the link.
     async fn end_session(&mut self) {
         self.retry_at = None;
+        self.live = None;
         self.dns.clear();
         self.dns_default = None;
         if self.setup.take() == Some(nm::Setup::NetworkManager)

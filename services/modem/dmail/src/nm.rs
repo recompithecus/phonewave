@@ -11,12 +11,13 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 use crate::data;
 
-const NAME: &str = "org.freedesktop.NetworkManager";
+pub const NAME: &str = "org.freedesktop.NetworkManager";
 const PATH: &str = "/org/freedesktop/NetworkManager";
 const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
 const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
 const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 /// NM_SETTINGS_ADD_CONNECTION2_FLAG_IN_MEMORY and
 /// NM_SETTINGS_UPDATE2_FLAG_IN_MEMORY: the profile lives in /run, never in
 /// /etc. A plain Update writes it to disk.
@@ -67,6 +68,20 @@ impl Setup {
     pub fn by_dmail(self) -> bool {
         self == Setup::Dmail
     }
+
+    /// Whether NetworkManager coming on the bus gets the running session:
+    /// one dmail set up, so the link turns metered now rather than at the
+    /// next session; and one it had before it restarted, in case it did not
+    /// take the link up again by itself. Without a session, nothing.
+    pub fn hand_over_when_started(setup: Option<Setup>) -> bool {
+        setup.is_some()
+    }
+}
+
+/// Whether the device must be activated on the profile `ours`: not when it
+/// already is, which a restarted NetworkManager may have done by itself.
+pub fn needs_activation(active: Option<&str>, ours: &str) -> bool {
+    active != Some(ours)
 }
 
 /// The profile for the session `s` on `link`: the session's addresses, a
@@ -175,6 +190,10 @@ pub async fn running(bus: &Connection) -> bool {
 pub async fn hand_over(bus: &Connection, link: &str, profile: &Settings) -> Result<(), String> {
     let connection = write(bus, profile).await?;
     let device = managed_device(bus, link).await?;
+    let active = active_profile(bus, &device).await;
+    if !needs_activation(active.as_deref().map(|p| p.as_str()), connection.as_str()) {
+        return Ok(());
+    }
     let root = ObjectPath::from_static_str_unchecked("/");
     bus.call_method(
         Some(NAME),
@@ -278,22 +297,40 @@ async fn device(bus: &Connection, link: &str) -> Option<OwnedObjectPath> {
 }
 
 async fn managed(bus: &Connection, device: &ObjectPath<'_>) -> bool {
+    property(bus, device, DEVICE, "Managed")
+        .await
+        .and_then(|v| bool::try_from(v).ok())
+        .unwrap_or(false)
+}
+
+/// The profile the device is active (or activating) on, if any.
+async fn active_profile(bus: &Connection, device: &ObjectPath<'_>) -> Option<OwnedObjectPath> {
+    let active = property(bus, device, DEVICE, "ActiveConnection").await?;
+    let active = OwnedObjectPath::try_from(active).ok()?;
+    if active.as_str() == "/" {
+        return None;
+    }
+    let profile = property(bus, &active, ACTIVE, "Connection").await?;
+    OwnedObjectPath::try_from(profile).ok()
+}
+
+async fn property(
+    bus: &Connection,
+    path: &ObjectPath<'_>,
+    interface: &str,
+    name: &str,
+) -> Option<OwnedValue> {
     let reply = bus
         .call_method(
             Some(NAME),
-            device,
+            path,
             Some("org.freedesktop.DBus.Properties"),
             "Get",
-            &(DEVICE, "Managed"),
+            &(interface, name),
         )
-        .await;
-    reply.is_ok_and(|m| {
-        m.body()
-            .deserialize::<OwnedValue>()
-            .ok()
-            .and_then(|v| bool::try_from(v).ok())
-            .unwrap_or(false)
-    })
+        .await
+        .ok()?;
+    reply.body().deserialize::<OwnedValue>().ok()
 }
 
 #[cfg(test)]
@@ -350,6 +387,32 @@ mod tests {
     fn dmail_sets_the_link_up_when_networkmanager_does_not_take_it() {
         let refused = Err("NetworkManager does not manage cell0".to_string());
         assert_eq!(Setup::choose(Some(&refused)), Setup::Dmail);
+    }
+
+    #[test]
+    fn networkmanager_starting_takes_over_a_session_dmail_set_up() {
+        assert!(Setup::hand_over_when_started(Some(Setup::Dmail)));
+    }
+
+    #[test]
+    fn networkmanager_restarting_is_handed_its_session_again() {
+        assert!(Setup::hand_over_when_started(Some(Setup::NetworkManager)));
+    }
+
+    #[test]
+    fn networkmanager_starting_without_a_session_changes_nothing() {
+        assert!(!Setup::hand_over_when_started(None));
+    }
+
+    #[test]
+    fn a_device_already_on_the_profile_is_not_activated_again() {
+        let ours = "/org/freedesktop/NetworkManager/Settings/7";
+        assert!(!needs_activation(Some(ours), ours));
+        assert!(needs_activation(
+            Some("/org/freedesktop/NetworkManager/Settings/3"),
+            ours
+        ));
+        assert!(needs_activation(None, ours));
     }
 
     #[test]
