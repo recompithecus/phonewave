@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <ggml-backend.h>
 #include <whisper.h>
 
 #define SW_ABI 1
@@ -23,9 +24,21 @@ static void sw_quiet(enum ggml_log_level level, const char *text, void *data) {
     (void)data;
 }
 
+/* ggml loads its CPU backend as a plugin (libggml-cpu*.so). Find it
+ * next to the program first, then in libwhisper's own folder. */
+static void sw_backends(void) {
+    if (ggml_backend_dev_count() > 0) return;
+    ggml_backend_load_all();
+#ifdef SW_GGML_DIR
+    if (ggml_backend_dev_count() == 0) ggml_backend_load_all_from_path(SW_GGML_DIR);
+#endif
+}
+
 /* Loads a ggml model on the CPU. NULL on failure. */
 void *sw_load(const char *model_path) {
     whisper_log_set(sw_quiet, NULL);
+    sw_backends();
+    if (ggml_backend_dev_count() == 0) return NULL;
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
     return whisper_init_from_file_with_params(model_path, cparams);

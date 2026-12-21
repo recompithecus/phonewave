@@ -24,7 +24,7 @@ install:
 
 # The whisper.cpp shim (shim/whisper-shim.c), linked against the system's
 # libwhisper. speechd opens it with dlopen (SPEECHD_WHISPER_LIB).
-WHISPER_CFLAGS ?= $(shell pkg-config --cflags --libs whisper 2>/dev/null || echo -lwhisper)
+WHISPER_CFLAGS ?= $(shell pkg-config --cflags --libs whisper 2>/dev/null || echo -lwhisper) -DSW_GGML_DIR=\"$(shell pkg-config --variable=libdir whisper)\"
 .PHONY: shim install-shim
 shim:
 	$(CC) -O2 -Wall -Wextra -shared -fPIC shim/whisper-shim.c -o target/libspeechd-whisper.so $(WHISPER_CFLAGS)
