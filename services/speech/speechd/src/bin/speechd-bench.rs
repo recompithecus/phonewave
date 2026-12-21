@@ -23,6 +23,7 @@ struct Args {
     wav: PathBuf,
     interval: Duration,
     fast: bool,
+    partials: bool,
 }
 
 fn args() -> Result<Args, String> {
@@ -34,6 +35,7 @@ fn args() -> Result<Args, String> {
         wav: PathBuf::new(),
         interval: Duration::from_millis(200),
         fast: false,
+        partials: true,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -49,6 +51,7 @@ fn args() -> Result<Args, String> {
                     Duration::from_millis(value()?.parse().map_err(|_| "--interval-ms N")?)
             }
             "--fast" => out.fast = true,
+            "--no-partials" => out.partials = false,
             _ => {
                 return Err(format!(
                     "unknown argument {a}; see the source header for usage"
@@ -110,7 +113,9 @@ fn engine(args: &Args, paths: &Paths) -> Box<dyn Engine> {
     match args.engine.as_str() {
         "whisper" => {
             let model = args.model.clone().unwrap_or_default();
-            Box::new(Whisper::new("whisper".into(), paths.whisper.clone(), model))
+            let mut w = Whisper::new("whisper".into(), paths.whisper.clone(), model);
+            w.partials = args.partials;
+            Box::new(w)
         }
         _ => {
             let dir = args
@@ -219,6 +224,7 @@ fn report(
         ),
         _ => format!("moonshine:{}", args.size.as_str()),
     };
+    let label = if args.partials { label } else { format!("{label}:no-partials") };
     println!(
         "{{\"engine\":\"{label}\",\"mode\":\"{}\",\"interval_ms\":{},\"audio_s\":{:.2},\"load_ms\":{:.0},\
 \"rtf\":{:.3},\"polls\":{},\"first_words_after_onset_ms\":{:.0},\
