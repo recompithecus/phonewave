@@ -77,18 +77,14 @@ void set_burst(int enable);
 int heap_alloc(size_t alloc_size, void **map_out);
 int mem_register(Qnn_ContextHandle_t ctx, int fd, void *map, size_t alloc_size,
 		 uint32_t *dims, Qnn_DataType_t dtype, Qnn_MemHandle_t *out_h);
+/* mem_register for a tensor of any rank. */
+int mem_register_shape(Qnn_ContextHandle_t ctx, int fd, void *map, size_t alloc_size, uint32_t rank,
+		       uint32_t *dims, Qnn_DataType_t dtype, Qnn_MemHandle_t *out_h);
 Qnn_Tensor_t mk_io_tensor(uint32_t id, const char *nm, Qnn_TensorType_t type,
 			  Qnn_DataType_t dt, uint32_t *dims);
 
 /* npud-util.c */
-double now_sec(void);
-uint64_t now_ns(void);
-uint64_t fnv1a64(const uint8_t *p, size_t n);
-size_t align4096(size_t n);
-int read_full(int fd, void *buf, size_t len);
-int write_full(int fd, const void *buf, size_t len);
-int send_rsp_fds(int fd, const struct npud_rsp *rsp, const int *fds, int nfds);
-void ensure_dir(const char *path);
+#include "npud-io.h"
 
 /* npud-session.c: the slots, the doorbell thread and teardown. */
 void session_reset_fds(struct session *s);

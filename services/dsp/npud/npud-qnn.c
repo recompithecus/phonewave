@@ -166,12 +166,12 @@ int heap_alloc(size_t alloc_size, void **map_out)
 	return a.fd;
 }
 
-int mem_register(Qnn_ContextHandle_t ctx, int fd, void *map, size_t alloc_size,
-			uint32_t *dims, Qnn_DataType_t dtype, Qnn_MemHandle_t *out_h)
+int mem_register_shape(Qnn_ContextHandle_t ctx, int fd, void *map, size_t alloc_size, uint32_t rank,
+		       uint32_t *dims, Qnn_DataType_t dtype, Qnn_MemHandle_t *out_h)
 {
 	g_remote_register_buf(map, (int)alloc_size, fd);
 	Qnn_MemDescriptor_t d = QNN_MEM_DESCRIPTOR_INIT;
-	d.memShape.numDim = 4;
+	d.memShape.numDim = rank;
 	d.memShape.dimSize = dims;
 	d.dataType = dtype;
 	d.memType = QNN_MEM_TYPE_ION;
@@ -185,6 +185,12 @@ int mem_register(Qnn_ContextHandle_t ctx, int fd, void *map, size_t alloc_size,
 	}
 	*out_h = h;
 	return 0;
+}
+
+int mem_register(Qnn_ContextHandle_t ctx, int fd, void *map, size_t alloc_size,
+		 uint32_t *dims, Qnn_DataType_t dtype, Qnn_MemHandle_t *out_h)
+{
+	return mem_register_shape(ctx, fd, map, alloc_size, 4, dims, dtype, out_h);
 }
 
 Qnn_Tensor_t mk_io_tensor(uint32_t id, const char *nm, Qnn_TensorType_t type,

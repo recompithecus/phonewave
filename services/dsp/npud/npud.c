@@ -8,6 +8,7 @@
  */
 #define _GNU_SOURCE
 #include "npud-core.h"
+#include "npud-ctx.h"
 #include "npud-listen.h"
 
 #include <errno.h>
@@ -31,6 +32,7 @@ static const char *g_sock_path = NPUD_SOCK_PATH, *g_sock_group = "fastrpc";
 struct client {
 	int fd;
 	struct session sess;
+	struct ctx_set ctxs;
 };
 
 static void on_sig(int sig)
@@ -39,12 +41,11 @@ static void on_sig(int sig)
 	g_stop = 1;
 }
 
-static int handle_client(struct client *cl)
+/* The ops of protocol versions 1 and 2: PING and the game sessions. */
+static int handle_req(struct client *cl, const struct npud_req *r)
 {
-	struct npud_req req;
-	int rc = read_full(cl->fd, &req, sizeof(req));
-	if (rc < 0)
-		return rc;
+	struct npud_req req = *r;
+	int rc;
 
 	struct npud_rsp rsp;
 	memset(&rsp, 0, sizeof(rsp));
@@ -161,6 +162,51 @@ static int handle_client(struct client *cl)
 	}
 }
 
+/* Serves one request. rt_busy: a game session holds the NPU. */
+static int handle_client(struct client *cl, int rt_busy)
+{
+	struct npud_req req;
+	int passed_fd = -1;
+	int rc = recv_req(cl->fd, &req, &passed_fd);
+	if (rc < 0)
+		return rc;
+	switch (req.op) {
+	case NPUD_OP_CTX_LOAD:
+		rc = ctx_handle_load(cl->fd, &cl->ctxs, &req, passed_fd, rt_busy);
+		break;
+	case NPUD_OP_CTX_RUN:
+		rc = ctx_handle_run(cl->fd, &cl->ctxs, &req, rt_busy);
+		break;
+	case NPUD_OP_CTX_UNLOAD:
+		rc = ctx_handle_unload(cl->fd, &cl->ctxs, &req);
+		break;
+	default:
+		rc = handle_req(cl, &req);
+		break;
+	}
+	if (passed_fd >= 0)
+		close(passed_fd);
+	return rc;
+}
+
+/* 1 while any connection holds an FSR 4 or frame-generation session. */
+static int rt_session_active(const struct client *clients)
+{
+	for (int i = 0; i < MAX_CLIENTS; i++) {
+		if (clients[i].fd >= 0 && clients[i].sess.active)
+			return 1;
+	}
+	return 0;
+}
+
+/* Closes a connection and frees what it holds. */
+static void drop_client(struct client *cl)
+{
+	session_destroy(&cl->sess);
+	ctx_unload_all(&cl->ctxs);
+	close(cl->fd);
+	cl->fd = -1;
+}
 
 /* Listens on the filesystem socket next to the abstract one, for clients
  * in sandboxes that block abstract sockets. npud runs without it when the
@@ -201,7 +247,7 @@ static void accept_client(int lfd, struct client *clients)
 int main(int argc, char **argv)
 {
 	/* npud [--cache DIR] [--qnn DIR] [--fsr4-weights FILE] [--fg-weights FILE]
-	 *      [--socket PATH] [--socket-group GROUP] */
+	 *      [--socket PATH] [--socket-group GROUP] [--models DIR]... */
 	for (int i = 1; i < argc; i += 2) {
 		if (i + 1 >= argc)
 			goto usage;
@@ -217,6 +263,10 @@ int main(int argc, char **argv)
 			g_sock_path = argv[i + 1];
 		else if (!strcmp(argv[i], "--socket-group"))
 			g_sock_group = argv[i + 1];
+		else if (!strcmp(argv[i], "--models")) {
+			if (ctx_add_model_dir(argv[i + 1]) < 0)
+				goto usage;
+		}
 		else
 			goto usage;
 	}
@@ -228,6 +278,7 @@ int main(int argc, char **argv)
 
 	if (init_qnn(g_qnn_dir) < 0)
 		return 1;
+	ctx_init(g_qnn_dir);
 
 	int lfd = npud_listen_abstract(NPUD_SOCK_NAME, MAX_CLIENTS);
 	if (lfd < 0) {
@@ -237,9 +288,11 @@ int main(int argc, char **argv)
 	}
 	struct npud_path_listener pl;
 	listen_path_or_warn(&pl);
-	fprintf(stderr, "npud: ready on @%s%s%s (cache: %s)\n",
+	char dirs[600];
+	ctx_model_dirs_str(dirs, sizeof(dirs));
+	fprintf(stderr, "npud: ready on @%s%s%s (cache: %s; models: %s)\n",
 		NPUD_SOCK_NAME, pl.fd >= 0 ? " and " : "", pl.fd >= 0 ? pl.path : "",
-		g_cache_dir);
+		g_cache_dir, dirs);
 
 	struct client clients[MAX_CLIENTS];
 	for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -295,19 +348,14 @@ int main(int argc, char **argv)
 			if (!(pfds[k].revents & (POLLIN | POLLHUP | POLLERR)))
 				continue;
 			int i = idx_map[k];
-			if (handle_client(&clients[i]) < 0) {
-				session_destroy(&clients[i].sess);
-				close(clients[i].fd);
-				clients[i].fd = -1;
-			}
+			if (handle_client(&clients[i], rt_session_active(clients)) < 0)
+				drop_client(&clients[i]);
 		}
 	}
 
 	for (int i = 0; i < MAX_CLIENTS; i++) {
-		if (clients[i].fd >= 0) {
-			session_destroy(&clients[i].sess);
-			close(clients[i].fd);
-		}
+		if (clients[i].fd >= 0)
+			drop_client(&clients[i]);
 	}
 	close(lfd);
 	npud_close_path(&pl);
@@ -322,6 +370,6 @@ int main(int argc, char **argv)
 	return 0;
 usage:
 	fprintf(stderr, "usage: npud [--cache DIR] [--qnn DIR] [--fsr4-weights FILE] [--fg-weights FILE]\n"
-			"            [--socket PATH] [--socket-group GROUP]\n");
+			"            [--socket PATH] [--socket-group GROUP] [--models DIR]...\n");
 	return 2;
 }
