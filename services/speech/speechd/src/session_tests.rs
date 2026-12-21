@@ -71,6 +71,7 @@ fn quick() -> Options {
     Options {
         silence: Duration::from_secs(5),
         interval: Duration::from_millis(5),
+        ..Options::default()
     }
 }
 
@@ -261,4 +262,68 @@ fn a_whole_phrase_engine_counts_a_loud_mic_as_speech() {
     assert!(!heard_voice(false, &[0.002; 320]));
     // A streaming engine's words decide instead.
     assert!(!heard_voice(true, &[0.05; 320]));
+}
+
+fn with_mode(mode: Mode) -> Options {
+    Options { mode, ..quick() }
+}
+
+#[test]
+fn manual_mode_sends_one_final_after_stop_and_no_silence_stop() {
+    let source = Script::new(vec![vec![0.1, 0.1, 1.0], vec![0.2, 1.0], vec![0.3]]);
+    let options = Options {
+        silence: Duration::from_millis(50),
+        ..with_mode(Mode::Manual)
+    };
+    let outs = drive(
+        vec![Fake::new("a", FailAt::Never)],
+        &source,
+        options,
+        after(200, Control::Stop),
+    );
+    assert_eq!(words(&outs), ["final 0 2 samples 1 samples 1 samples by a"]);
+    assert_eq!(stopped(&outs), Some("stopped"));
+    assert!(outs.iter().any(|o| matches!(o, Out::Partial { .. })));
+}
+
+#[test]
+fn one_sentence_mode_ends_after_the_first_final_and_drops_the_rest() {
+    let source = Script::new(vec![vec![0.1, 1.0], vec![0.3, 0.3]]);
+    let outs = drive(
+        vec![Fake::new("a", FailAt::Never)],
+        &source,
+        with_mode(Mode::OneSentence),
+        |_| {},
+    );
+    assert_eq!(words(&outs), ["final 0 1 samples by a"]);
+    assert_eq!(stopped(&outs), Some("complete"));
+    assert_eq!(source.open.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn partials_can_be_turned_off() {
+    let source = Script::new(vec![vec![0.1, 1.0], vec![0.3, 0.3]]);
+    let options = Options {
+        partials: false,
+        ..quick()
+    };
+    let outs = drive(
+        vec![Fake::new("a", FailAt::Never)],
+        &source,
+        options,
+        after(100, Control::Stop),
+    );
+    assert!(!outs.iter().any(|o| matches!(o, Out::Partial { .. })));
+    assert_eq!(
+        words(&outs),
+        ["final 0 1 samples by a", "final 1 2 samples by a"]
+    );
+}
+
+#[test]
+fn modes_parse_as_the_contract_names_them() {
+    assert_eq!(Mode::parse("automatic"), Some(Mode::Automatic));
+    assert_eq!(Mode::parse("manual"), Some(Mode::Manual));
+    assert_eq!(Mode::parse("one-sentence"), Some(Mode::OneSentence));
+    assert_eq!(Mode::parse("press"), None);
 }

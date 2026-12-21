@@ -143,7 +143,7 @@ fn every_entry_failing_reports_each_and_the_last_code() {
 #[test]
 fn an_empty_stack_fails() {
     let mut chain = Chain::new(Vec::new());
-    assert_eq!(chain.begin().unwrap_err().code(), "no-engine");
+    assert_eq!(chain.begin().unwrap_err().code(), "no-model");
 }
 
 /// Says one fixed text with line breaks, as whisper.cpp's server does.

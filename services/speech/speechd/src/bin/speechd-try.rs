@@ -28,7 +28,12 @@ fn line(msg: &Message) -> Option<(String, bool)> {
     let body = msg.body();
     let text = match member.as_str() {
         "Partial" | "Final" => {
-            let (s, p, t, e): (u32, u32, String, String) = body.deserialize().ok()?;
+            let (s, p, t, details): (u32, u32, String, HashMap<String, OwnedValue>) =
+                body.deserialize().ok()?;
+            let e = details
+                .get("engine")
+                .and_then(|v| String::try_from(v.clone()).ok())
+                .unwrap_or_default();
             format!("{member} session={s} phrase={p} engine={e} {t:?}")
         }
         "Level" => {

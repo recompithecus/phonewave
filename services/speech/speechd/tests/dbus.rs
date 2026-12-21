@@ -115,7 +115,7 @@ fn start_without_a_model_reports_no_model_then_stops() {
 
     // A bad option is refused before anything starts.
     let mut bad = HashMap::new();
-    bad.insert("engine".to_owned(), OwnedValue::from(1u32));
+    bad.insert("mode".to_owned(), OwnedValue::from(1u32));
     let err = start(&conn, bad).unwrap_err();
     assert!(err.to_string().contains("InvalidArgs"), "{err}");
 
@@ -222,8 +222,10 @@ fn a_failing_remote_hands_the_same_audio_to_the_next_remote_over_dbus() {
                 seen.push(format!("EngineChanged {from}->{to} {code}"));
             }
             "Final" => {
-                let (_, phrase, text, engine): (u32, u32, String, String) =
+                let (_, phrase, text, details): (u32, u32, String, HashMap<String, OwnedValue>) =
                     msg.body().deserialize().unwrap();
+                let engine = String::try_from(details["engine"].clone()).unwrap();
+                assert_eq!(String::try_from(details["language"].clone()).unwrap(), "en");
                 seen.push(format!("Final {phrase} {text} by {engine}"));
             }
             "Stopped" => {
@@ -254,4 +256,194 @@ fn a_failing_remote_hands_the_same_audio_to_the_next_remote_over_dbus() {
     assert_eq!(wav(&a[0].body), wav(&b[0].body));
     assert_eq!(wav(&b[0].body).len(), 16_000 * 2);
     let _ = std::fs::remove_dir_all(&config);
+}
+
+fn property<T: TryFrom<OwnedValue>>(conn: &Connection, name: &str) -> T
+where
+    T::Error: std::fmt::Debug,
+{
+    let reply = conn
+        .call_method(
+            Some(NAME),
+            PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(IFACE, name),
+        )
+        .unwrap();
+    let value: OwnedValue = reply.body().deserialize().unwrap();
+    T::try_from(value).unwrap()
+}
+
+#[test]
+fn the_speech_v1_surface_answers() {
+    let Some((_daemon, address)) = bus() else {
+        eprintln!("skipped: no dbus-daemon");
+        return;
+    };
+    let config = std::env::temp_dir().join(format!("speechd-test-surface-{}", std::process::id()));
+    std::fs::create_dir_all(config.join("speechd")).unwrap();
+    std::fs::write(
+        config.join("speechd/engines.toml"),
+        "[[engine]]\nname = \"aka\"\ntype = \"remote\"\nurl = \"http://127.0.0.1:9/v1/audio/transcriptions\"\n\
+         [[engine]]\ntype = \"moonshine\"\nsize = \"medium\"\n",
+    )
+    .unwrap();
+    let _speechd = Kill(
+        Command::new(env!("CARGO_BIN_EXE_speechd"))
+            .env("DBUS_SESSION_BUS_ADDRESS", &address)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("SPEECHD_MODELS", "/nonexistent")
+            .spawn()
+            .unwrap(),
+    );
+    let conn = connection::Builder::address(address.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    wait_for_name(&conn);
+
+    let caps: Vec<String> = property(&conn, "Capabilities");
+    assert!(
+        caps.contains(&"listen-manual".to_owned()) && !caps.contains(&"transcribe-file".to_owned())
+    );
+    assert_eq!(property::<Vec<String>>(&conn, "Languages"), ["en"]);
+    assert_eq!(property::<String>(&conn, "DefaultLanguage"), "en");
+    assert_eq!(property::<String>(&conn, "ProviderName"), "speechd");
+    assert_eq!(property::<String>(&conn, "State"), "idle");
+    // The Moonshine entry has no files here, so only the remote one is listed.
+    let models: Vec<HashMap<String, OwnedValue>> = property(&conn, "Models");
+    assert_eq!(models.len(), 1);
+    assert_eq!(String::try_from(models[0]["id"].clone()).unwrap(), "aka");
+    assert_eq!(
+        String::try_from(models[0]["state"].clone()).unwrap(),
+        "ready"
+    );
+
+    let mut settings = HashMap::new();
+    settings.insert(
+        "model".to_owned(),
+        OwnedValue::from(zbus::zvariant::Str::from("aka")),
+    );
+    conn.call_method(Some(NAME), PATH, Some(IFACE), "Configure", &(settings,))
+        .unwrap();
+    assert_eq!(property::<String>(&conn, "DefaultModel"), "aka");
+
+    let err = conn
+        .call_method(
+            Some(NAME),
+            PATH,
+            Some(IFACE),
+            "TranscribeFile",
+            &("/tmp/x.wav", HashMap::<String, OwnedValue>::new()),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("NotSupported"), "{err}");
+
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface(IFACE)
+        .unwrap()
+        .build();
+    let mut signals = MessageIterator::for_match_rule(rule, &conn, Some(64)).unwrap();
+    let mut german = HashMap::new();
+    german.insert(
+        "language".to_owned(),
+        OwnedValue::from(zbus::zvariant::Str::from("de")),
+    );
+    let session = start(&conn, german).unwrap();
+    let mut seen = Vec::new();
+    for msg in &mut signals {
+        let msg = msg.unwrap();
+        match msg.header().member().unwrap().as_str() {
+            "Error" => {
+                let (s, code, _): (u32, String, String) = msg.body().deserialize().unwrap();
+                assert_eq!(s, session);
+                seen.push(code);
+            }
+            "Stopped" => {
+                let (_, reason): (u32, String) = msg.body().deserialize().unwrap();
+                seen.push(reason);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(seen, ["no-language", "error"]);
+    let _ = std::fs::remove_dir_all(&config);
+}
+
+/// Member names (`method:Start`, `signal:Final`, ...) and argument types in
+/// an introspection document, in order.
+fn members(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in xml.split('<').skip(1) {
+        let kind = tag.split_whitespace().next().unwrap_or_default();
+        let attr = |name: &str| {
+            tag.split(&format!("{name}=\""))
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .map(str::to_owned)
+        };
+        match kind {
+            "method" | "signal" | "property" => out.push(format!(
+                "{kind}:{}:{}",
+                attr("name").unwrap(),
+                attr("type").unwrap_or_default()
+            )),
+            "arg" => out.push(format!("  arg:{}", attr("type").unwrap())),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn the_packaged_xml_matches_what_speechd_serves() {
+    let Some((_daemon, address)) = bus() else {
+        eprintln!("skipped: no dbus-daemon");
+        return;
+    };
+    let _speechd = Kill(
+        Command::new(env!("CARGO_BIN_EXE_speechd"))
+            .env("DBUS_SESSION_BUS_ADDRESS", &address)
+            .spawn()
+            .unwrap(),
+    );
+    let conn = connection::Builder::address(address.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    wait_for_name(&conn);
+    let reply = conn
+        .call_method(
+            Some(NAME),
+            PATH,
+            Some("org.freedesktop.DBus.Introspectable"),
+            "Introspect",
+            &(),
+        )
+        .unwrap();
+    let served: String = reply.body().deserialize().unwrap();
+    let iface = served
+        .split("<interface name=\"org.denialwm.Speech1\">")
+        .nth(1)
+        .unwrap();
+    let iface = iface.split("</interface>").next().unwrap();
+    let packaged = include_str!("../packaging/org.denialwm.Speech1.xml");
+    let mut a = members(iface);
+    let mut b = members(packaged);
+    // Order within the document does not matter; compare member by member.
+    let group = |v: &mut Vec<String>| {
+        let mut groups: Vec<String> = Vec::new();
+        for line in v.drain(..) {
+            match groups.last_mut() {
+                Some(last) if line.starts_with("  ") => last.push_str(&line),
+                _ => groups.push(line),
+            }
+        }
+        groups.sort();
+        groups
+    };
+    assert_eq!(group(&mut a), group(&mut b));
 }

@@ -36,7 +36,7 @@ pub struct AllFailed(pub Vec<(String, EngineError)>);
 impl AllFailed {
     /// The code of the last entry's failure: the one closest to the phone.
     pub fn code(&self) -> &'static str {
-        self.0.last().map_or("no-engine", |(_, e)| e.code())
+        self.0.last().map_or("no-model", |(_, e)| e.code())
     }
 
     pub fn message(&self) -> String {

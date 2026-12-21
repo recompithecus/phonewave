@@ -6,33 +6,42 @@ back as signals. The keyboard types the text into the app through the normal
 input-method path, so dictation works in every app.
 
 `speechd` owns `org.denialwm.Speech` on the session bus at
-`/org/denialwm/Speech` and implements `org.denialwm.Speech1`
-([`packaging/org.denialwm.Speech1.xml`](packaging/org.denialwm.Speech1.xml)).
-It starts on demand through D-Bus activation and exits after 10 idle minutes
-(`SPEECHD_IDLE_EXIT_SECS`, `0` keeps it running), which frees the model.
+`/org/denialwm/Speech` and implements `org.denialwm.Speech1`, Denial's
+speech contract (`docs/protocol/speech-v1.md` in denial;
+[`packaging/org.denialwm.Speech1.xml`](packaging/org.denialwm.Speech1.xml) is
+its introspection). It starts on demand through D-Bus activation and exits
+after 10 idle minutes (`SPEECHD_IDLE_EXIT_SECS`, `0` keeps it running), which
+frees the model.
 
 ## The microphone
 
 speechd opens the default PipeWire source with `pw-record` (16 kHz, mono,
 `f32`) only between `Start` and the end of the session. A session ends on
-`Stop`, `Cancel`, 8 s without new words, a lost microphone, or when the
-caller leaves the bus.
+`Stop`, `Cancel`, 8 s without new words, the first sentence (`one-sentence`
+mode), a lost microphone, or when the caller leaves the bus.
 
 ## Interface (`org.denialwm.Speech1`)
 
-| Member | Kind | What |
-|---|---|---|
-| `Start(a{sv} options) → u session` | method | `silence_timeout_ms` (default 8000), `partial_interval_ms` (default 200) |
-| `Stop()` | method | Closes the mic; every phrase heard arrives as `Final` |
-| `Cancel()` | method | Closes the mic; drops the phrase still open |
-| `State` (`s`) | property | `idle`, `starting`, `listening`, `finishing` |
-| `Session` (`u`), `ActiveEngine` (`s`), `Engines` (`as`) | properties | The running session, the entry serving it, the stack |
-| `Partial(u session, u phrase, s text, s engine)` | signal | Words the engine may still change |
-| `Final(u session, u phrase, s text, s engine)` | signal | A finished phrase, once |
-| `Level(u session, d level)` | signal | Mic RMS, one per 60 ms |
-| `EngineChanged(u session, s from, s to, s code, s message)` | signal | An entry failed; the next took over with the same audio |
-| `Error(u session, s code, s message)` | signal | `mic-unavailable`, or every entry failed |
-| `Stopped(u session, s reason)` | signal | `stopped`, `cancelled`, `silence`, `error` |
+The contract document is the reference. What speechd offers of it:
+
+| Part | speechd |
+|---|---|
+| `Start` options | `mode` (`automatic`, `manual`, `one-sentence`), `language` (`en`), `model` (an engine entry's `name`), `partials`, `silence_timeout_ms`, `punctuation` (Moonshine and Whisper punctuate already); its own `partial_interval_ms` (default 200) |
+| `Stop`, `Cancel`, `Configure` | yes |
+| `TranscribeFile`, `DownloadModel`, `RemoveModel` | `NotSupported` |
+| `Capabilities` | `listen-automatic`, `listen-manual`, `listen-one-sentence`, `partials`, `level`, `punctuation`, `languages`, `models` |
+| `Languages` | `en` |
+| `Models` | one per engine entry that can serve now, all `ready` |
+| `Partial`, `Final` `details` | `engine` and `model` (the entry's `name`), `language` |
+| Error codes | all of the contract's; `no-language` for another language or an unknown model |
+
+## Replacing with a custom provider
+
+Any program that owns `org.denialwm.Speech` on the session bus and serves
+`/org/denialwm/Speech` (`org.denialwm.Speech1`) can replace `speechd`. Drop
+a D-Bus activation file in
+`~/.local/share/dbus-1/services/org.denialwm.Speech.service`, or mask
+`speechd.service` and run your own user service.
 
 ## Engines
 

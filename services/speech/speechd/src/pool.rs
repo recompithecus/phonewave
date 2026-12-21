@@ -47,6 +47,10 @@ pub struct Pool {
 }
 
 impl Pool {
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
     pub fn new(paths: Paths, keys: Arc<dyn KeyResolver>) -> Self {
         Self {
             paths,
