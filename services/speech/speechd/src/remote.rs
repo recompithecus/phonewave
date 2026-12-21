@@ -1,16 +1,19 @@
-//! The remote engine seam: an OpenAI-compatible
-//! `POST /v1/audio/transcriptions` server, one request per dictation.
+//! The remote engine: an OpenAI-compatible `POST /v1/audio/transcriptions`
+//! server, one request per dictation (whole phrase, not streaming).
 //!
-//! Step 2 builds the part that does not talk to a network: the entry's
-//! settings, the audio buffer and the WAV body. `transcribe` is the one
-//! function step 3 fills in (multipart POST with `file`, `model`,
-//! `response_format=json`; the key from the secret store as a bearer
-//! token; `timeout_ms` as the whole-request deadline). Until then every
-//! remote entry fails with `engine-unavailable`, and the stack falls
-//! through to the next entry with the same audio.
+//! The audio is kept until `finish`, sent as a 16 kHz mono WAV in a
+//! multipart form (`file`, `model`, `response_format=json`) with the key as
+//! a bearer token, and the reply's `text` comes back as one `Final`. Every
+//! failure maps to a code the stack falls through on: unreachable, timeout
+//! (`timeout_ms` for the whole request), auth (401/403, or no key),
+//! rate-limited (429), server error (5xx), failed (anything else).
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::SecretRef;
 use crate::engine::{Engine, EngineError, SAMPLE_RATE, Update};
+use crate::keys::KeyResolver;
 
 pub struct Remote {
     name: String,
@@ -18,6 +21,7 @@ pub struct Remote {
     pub model: Option<String>,
     pub key: Option<SecretRef>,
     pub timeout_ms: u64,
+    keys: Arc<dyn KeyResolver>,
     audio: Vec<f32>,
 }
 
@@ -28,6 +32,7 @@ impl Remote {
         model: Option<String>,
         key: Option<SecretRef>,
         timeout_ms: u64,
+        keys: Arc<dyn KeyResolver>,
     ) -> Self {
         Self {
             name,
@@ -35,17 +40,117 @@ impl Remote {
             model,
             key,
             timeout_ms,
+            keys,
             audio: Vec::new(),
         }
     }
 
-    /// Sends one utterance and returns its text. Step 3.
-    fn transcribe(&self, _wav: &[u8]) -> Result<String, EngineError> {
-        Err(EngineError::Unavailable(format!(
-            "{}: the remote engine is not built yet",
-            self.url
-        )))
+    /// Sends one utterance and returns its text.
+    pub fn transcribe(&self, wav: &[u8]) -> Result<String, EngineError> {
+        let bearer = match &self.key {
+            Some(key) => Some(
+                self.keys
+                    .resolve(key)
+                    .map_err(|e| EngineError::Auth(format!("{}: {e}", self.name)))?,
+            ),
+            None => None,
+        };
+        let boundary = format!("speechd-{:016x}", wav.len() as u64 ^ 0x5be3_c0de_d1c7_a7e5);
+        let body = multipart(&boundary, wav, self.model.as_deref());
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_millis(self.timeout_ms)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut request = agent
+            .post(&self.url)
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header("Accept", "application/json");
+        if let Some(key) = bearer {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+        let response = request.send(&body[..]).map_err(|e| self.transport(e))?;
+        let status = response.status().as_u16();
+        let text = response
+            .into_body()
+            .with_config()
+            .limit(1 << 20)
+            .read_to_string()
+            .map_err(|e| self.transport(e))?;
+        reply(&self.url, status, &text)
     }
+
+    fn transport(&self, error: ureq::Error) -> EngineError {
+        let at = &self.url;
+        match error {
+            ureq::Error::Timeout(_) => {
+                EngineError::Timeout(format!("{at}: no reply within {} ms", self.timeout_ms))
+            }
+            ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                EngineError::Timeout(format!("{at}: no reply within {} ms", self.timeout_ms))
+            }
+            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
+                EngineError::Unreachable(format!("{at}: {error}"))
+            }
+            other => EngineError::Failed(format!("{at}: {other}")),
+        }
+    }
+}
+
+/// Maps a reply to text or to the failure the stack falls through on.
+pub fn reply(url: &str, status: u16, body: &str) -> Result<String, EngineError> {
+    let short: String = body.chars().take(200).collect();
+    let short = short.trim();
+    match status {
+        200..=299 => {
+            let json: serde_json::Value = serde_json::from_str(body)
+                .map_err(|e| EngineError::Failed(format!("{url}: reply is not JSON: {e}")))?;
+            json.get("text")
+                .and_then(|t| t.as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| EngineError::Failed(format!("{url}: reply has no \"text\"")))
+        }
+        401 | 403 => Err(EngineError::Auth(format!("{url}: HTTP {status}: {short}"))),
+        429 => Err(EngineError::RateLimited(format!(
+            "{url}: HTTP 429: {short}"
+        ))),
+        500..=599 => Err(EngineError::ServerError(format!(
+            "{url}: HTTP {status}: {short}"
+        ))),
+        _ => Err(EngineError::Failed(format!(
+            "{url}: HTTP {status}: {short}"
+        ))),
+    }
+}
+
+/// The multipart form body: `file` (audio.wav), `model`, `response_format`.
+pub fn multipart(boundary: &str, wav: &[u8], model: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(wav.len() + 512);
+    let mut field = |name: &str, value: &str| {
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    };
+    if let Some(model) = model {
+        field("model", model);
+    }
+    field("response_format", "json");
+    out.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n\
+             Content-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(wav);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
 }
 
 impl Engine for Remote {
@@ -72,6 +177,9 @@ impl Engine for Remote {
     }
 
     fn finish(&mut self) -> Result<Vec<Update>, EngineError> {
+        if self.audio.is_empty() {
+            return Ok(Vec::new());
+        }
         let wav = wav_pcm16(&self.audio);
         let text = self.transcribe(&wav)?;
         self.audio.clear();
@@ -115,38 +223,5 @@ pub fn wav_pcm16(samples: &[f32]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wav_header_and_samples() {
-        let wav = wav_pcm16(&[0.0, 1.0, -1.0, 2.0]);
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()), 36 + 8);
-        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
-        assert_eq!(&wav[36..40], b"data");
-        let samples: Vec<i16> = wav[44..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| i16::from_le_bytes(*b))
-            .collect();
-        assert_eq!(samples, [0, 32767, -32767, 32767]);
-    }
-
-    #[test]
-    fn until_step_3_a_remote_entry_is_unavailable_at_finish() {
-        let mut r = Remote::new(
-            "gpu".into(),
-            "http://x/v1/audio/transcriptions".into(),
-            None,
-            None,
-            100,
-        );
-        r.begin().unwrap();
-        r.push_audio(&[0.1; 160]).unwrap();
-        assert_eq!(r.poll().unwrap(), vec![]);
-        assert_eq!(r.finish().unwrap_err().code(), "engine-unavailable");
-        assert!(!r.streaming());
-    }
-}
+#[path = "remote_tests.rs"]
+mod tests;

@@ -10,6 +10,7 @@ use zbus::fdo::DBusProxy;
 
 use speechd::config;
 use speechd::dbus_api::{self, OBJECT_PATH, SERVICE_NAME, SharedRef, Speech, lock};
+use speechd::keys::SecretService;
 use speechd::pool::{Paths, Pool};
 use speechd::session::Control;
 
@@ -36,7 +37,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = async_channel::bounded(256);
     let speech = Speech {
         shared: Arc::clone(&shared),
-        pool: Arc::new(Mutex::new(Pool::new(Paths::from_env()))),
+        pool: Arc::new(Mutex::new(Pool::new(
+            Paths::from_env(),
+            Arc::new(SecretService),
+        ))),
         engines: config::Source::from_env(),
         events: tx,
     };

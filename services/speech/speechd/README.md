@@ -56,14 +56,34 @@ size = "medium"                  # or "small"
 # model_dir = "/path"            # optional
 ```
 
-When the serving entry fails (unreachable, refused key, timeout, engine
-error), speechd moves to the next entry and sends it the audio of every
+When the serving entry fails, speechd moves to the next entry and sends it the audio of every
 phrase not yet finished, so no words are lost. Phrases already sent as
 `Final` stay. `Error` comes only when every entry failed.
 
-The remote engine is a seam for now: it buffers the audio and builds the
-WAV body, and fails with `engine-unavailable` until the HTTP request is
-written (`src/remote.rs`, `transcribe`).
+A remote entry sends the whole dictation at Stop as one request: a 16 kHz
+mono WAV in a multipart form (`file`, `model`, `response_format=json`), the
+key as a bearer token, `timeout_ms` for the whole request. Its failures,
+sent as `code` in `EngineChanged` and `Error`:
+
+| Code | When |
+|---|---|
+| `engine-unreachable` | DNS, refused, reset, no route |
+| `engine-timeout` | no full reply within `timeout_ms` |
+| `engine-auth` | HTTP 401 or 403, or the key cannot be read |
+| `engine-rate-limited` | HTTP 429 |
+| `engine-server-error` | HTTP 5xx |
+| `engine-failed` | another 4xx, or a reply without `text` |
+| `no-model` | on-device: no runtime or model files |
+
+Keys come through `keys::KeyResolver`. speechd uses `SecretService`: the
+standard `org.freedesktop.secrets` API, whatever provider owns it, never
+prompting. With no provider on the session bus, an entry with a `key`
+fails with `engine-auth` and the stack moves on. A remote engine sends no
+words until Stop, so while it serves, a mic level above 0.015 RMS counts
+as speech for the 8 s silence stop.
+
+`SPEECHD_PW_RECORD` replaces `pw-record` with any program that prints raw
+16 kHz mono f32 (the tests use a scripted mic).
 
 ## Moonshine
 

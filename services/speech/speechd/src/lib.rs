@@ -7,6 +7,7 @@ pub mod chain;
 pub mod config;
 pub mod dbus_api;
 pub mod engine;
+pub mod keys;
 pub mod moonshine;
 pub mod pool;
 pub mod remote;

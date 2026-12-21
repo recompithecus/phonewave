@@ -141,7 +141,7 @@ impl Speech {
                 };
                 let chain = session::run(
                     Chain::new(entries),
-                    &PwRecord::default(),
+                    &PwRecord::from_env(),
                     control_rx,
                     options,
                     &mut emit,
@@ -223,8 +223,9 @@ impl Speech {
     ) -> zbus::Result<()>;
 
     /// The session cannot go on: `mic-unavailable`, or every engine failed
-    /// (code of the last entry: `no-model`, `engine-unavailable`,
-    /// `engine-failed`, `no-engine`).
+    /// (code of the last entry: `no-model`, `engine-unreachable`,
+    /// `engine-timeout`, `engine-auth`, `engine-rate-limited`,
+    /// `engine-server-error`, `engine-failed`, `no-engine`).
     #[zbus(signal)]
     pub async fn error(
         e: &SignalEmitter<'_>,

@@ -41,7 +41,7 @@ impl Fake {
         Self {
             name: name.into(),
             fail,
-            error: EngineError::Unavailable(format!("{name} is down")),
+            error: EngineError::Unreachable(format!("{name} is down")),
             polls: 0,
             marker: 1.0,
             stream: Vec::new(),

@@ -41,6 +41,18 @@ impl Default for PwRecord {
     }
 }
 
+impl PwRecord {
+    /// `SPEECHD_PW_RECORD` names another program with pw-record's output
+    /// (raw 16 kHz mono f32 on stdout): tests use it as a scripted mic.
+    pub fn from_env() -> Self {
+        let program = std::env::var("SPEECHD_PW_RECORD").unwrap_or_else(|_| "pw-record".into());
+        Self {
+            program,
+            target: None,
+        }
+    }
+}
+
 struct ChildGuard(Child);
 
 impl Guard for ChildGuard {}

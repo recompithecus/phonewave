@@ -60,8 +60,10 @@
       <arg name="message" type="s"/>
     </signal>
     <!-- Only when the session cannot go on: mic-unavailable, or every entry
-         failed (code of the last entry: no-model, engine-unavailable,
-         engine-failed, no-engine; message lists each entry). -->
+         failed (code of the last entry: no-model, engine-unreachable,
+         engine-timeout, engine-auth, engine-rate-limited,
+         engine-server-error, engine-failed, no-engine; message lists each
+         entry). EngineChanged carries the same codes. -->
     <signal name="Error">
       <arg name="session" type="u"/>
       <arg name="code" type="s"/>

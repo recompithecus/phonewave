@@ -225,7 +225,7 @@ fn a_failing_engine_hands_over_mid_dictation() {
         .collect();
     assert_eq!(
         changed,
-        [("gpu".into(), "phone".into(), "engine-unavailable".into())]
+        [("gpu".into(), "phone".into(), "engine-unreachable".into())]
     );
     assert!(outs.contains(&Out::Serving("phone".into())));
     // Both chunks were pushed before poll 1, which landed phrase 0 on gpu;
@@ -253,4 +253,12 @@ fn every_engine_failing_is_one_error_and_the_mic_never_opens() {
     assert!(matches!(errors[0], Out::Error { code, .. } if code == "no-model"));
     assert!(source.keep.lock().unwrap().is_empty(), "the mic opened");
     assert_eq!(stopped(&outs), Some("error"));
+}
+
+#[test]
+fn a_whole_phrase_engine_counts_a_loud_mic_as_speech() {
+    assert!(heard_voice(false, &[0.05; 320]));
+    assert!(!heard_voice(false, &[0.002; 320]));
+    // A streaming engine's words decide instead.
+    assert!(!heard_voice(true, &[0.05; 320]));
 }

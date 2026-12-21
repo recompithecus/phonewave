@@ -135,7 +135,7 @@ fn every_entry_failing_reports_each_and_the_last_code() {
     assert_eq!(all.code(), "no-model");
     let message = all.message();
     assert!(
-        message.contains("gpu: engine-unavailable") && message.contains("phone: no-model"),
+        message.contains("gpu: engine-unreachable") && message.contains("phone: no-model"),
         "{message}"
     );
 }

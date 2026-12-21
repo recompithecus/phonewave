@@ -68,6 +68,18 @@ pub enum Out {
 const LEVEL_WINDOW: usize = SAMPLE_RATE as usize * 60 / 1000;
 const TICK: Duration = Duration::from_millis(20);
 
+/// RMS above which a whole-phrase engine's session counts the mic as
+/// hearing a voice. A streaming engine's words say that better; a remote
+/// engine sends no words until the end, so without this its session would
+/// hit the silence stop while the user talks. Opinion: room noise on asama
+/// measured 0.000-0.006, speech nearby 0.01-0.06 (2026-12-21).
+const VOICE_LEVEL: f64 = 0.015;
+
+/// True when the silence timer should restart for this chunk.
+pub fn heard_voice(streaming: bool, samples: &[f32]) -> bool {
+    !streaming && level(samples) >= VOICE_LEVEL
+}
+
 enum End {
     Finish(&'static str),
     Cancel,
@@ -195,6 +207,9 @@ fn listen(
                         (run.emit)(Out::Level(level(&window)));
                         window.clear();
                     }
+                }
+                if heard_voice(run.chain.streaming(), &samples) {
+                    run.last_words = Instant::now();
                 }
                 let pushed = run.chain.push(&samples);
                 if let Some(end) = run.step(pushed) {

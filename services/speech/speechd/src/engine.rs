@@ -31,9 +31,17 @@ pub enum Update {
 pub enum EngineError {
     /// No model files, or no runtime library, where the engine looks.
     NoModel(String),
-    /// The engine cannot be reached or is not configured (remote engine).
-    Unavailable(String),
-    /// The engine ran and failed.
+    /// The server cannot be reached: DNS, refused, reset, no route.
+    Unreachable(String),
+    /// The request did not finish within the entry's `timeout_ms`.
+    Timeout(String),
+    /// The server refused the key (401, 403), or the key cannot be read.
+    Auth(String),
+    /// The server asked to slow down (429).
+    RateLimited(String),
+    /// The server failed (5xx).
+    ServerError(String),
+    /// The engine ran and failed: a bad reply, a model error, another 4xx.
     Failed(String),
 }
 
@@ -41,14 +49,24 @@ impl EngineError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NoModel(_) => "no-model",
-            Self::Unavailable(_) => "engine-unavailable",
+            Self::Unreachable(_) => "engine-unreachable",
+            Self::Timeout(_) => "engine-timeout",
+            Self::Auth(_) => "engine-auth",
+            Self::RateLimited(_) => "engine-rate-limited",
+            Self::ServerError(_) => "engine-server-error",
             Self::Failed(_) => "engine-failed",
         }
     }
 
     pub fn message(&self) -> &str {
         match self {
-            Self::NoModel(m) | Self::Unavailable(m) | Self::Failed(m) => m,
+            Self::NoModel(m)
+            | Self::Unreachable(m)
+            | Self::Timeout(m)
+            | Self::Auth(m)
+            | Self::RateLimited(m)
+            | Self::ServerError(m)
+            | Self::Failed(m) => m,
         }
     }
 }
@@ -93,9 +111,25 @@ mod tests {
     #[test]
     fn error_codes_are_stable() {
         assert_eq!(EngineError::NoModel(String::new()).code(), "no-model");
+        let codes: Vec<_> = [
+            EngineError::Unreachable(String::new()),
+            EngineError::Timeout(String::new()),
+            EngineError::Auth(String::new()),
+            EngineError::RateLimited(String::new()),
+            EngineError::ServerError(String::new()),
+        ]
+        .iter()
+        .map(EngineError::code)
+        .collect();
         assert_eq!(
-            EngineError::Unavailable(String::new()).code(),
-            "engine-unavailable"
+            codes,
+            [
+                "engine-unreachable",
+                "engine-timeout",
+                "engine-auth",
+                "engine-rate-limited",
+                "engine-server-error"
+            ]
         );
         assert_eq!(EngineError::Failed(String::new()).code(), "engine-failed");
     }

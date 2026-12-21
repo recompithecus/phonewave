@@ -4,9 +4,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use std::sync::Arc;
+
 use crate::chain::Entry;
 use crate::config::{EngineEntry, EngineSpec};
 use crate::engine::Engine;
+use crate::keys::KeyResolver;
 use crate::moonshine::{Moonshine, Size};
 use crate::remote::Remote;
 
@@ -39,13 +42,15 @@ impl Paths {
 
 pub struct Pool {
     paths: Paths,
+    keys: Arc<dyn KeyResolver>,
     idle: HashMap<EngineEntry, Box<dyn Engine>>,
 }
 
 impl Pool {
-    pub fn new(paths: Paths) -> Self {
+    pub fn new(paths: Paths, keys: Arc<dyn KeyResolver>) -> Self {
         Self {
             paths,
+            keys,
             idle: HashMap::new(),
         }
     }
@@ -69,6 +74,7 @@ impl Pool {
                 model.clone(),
                 key.clone(),
                 *timeout_ms,
+                Arc::clone(&self.keys),
             )),
         }
     }
@@ -102,10 +108,13 @@ mod tests {
 
     #[test]
     fn engines_are_kept_for_an_unchanged_entry_and_dropped_otherwise() {
-        let mut pool = Pool::new(Paths {
-            library: "/x.so".into(),
-            models: "/m".into(),
-        });
+        let mut pool = Pool::new(
+            Paths {
+                library: "/x.so".into(),
+                models: "/m".into(),
+            },
+            Arc::new(crate::keys::StaticKeys::default()),
+        );
         let list = config::default_list();
         let entries = pool.take(&list);
         assert_eq!(entries[0].label, "moonshine-medium");
