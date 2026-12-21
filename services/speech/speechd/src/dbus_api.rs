@@ -15,8 +15,10 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use crate::capture::PwRecord;
 use crate::catalog;
+use crate::catalogue;
 use crate::chain::Chain;
 use crate::config::{self, EngineEntry};
+use crate::downloads;
 use crate::installed::{self, Installed};
 use crate::pool::Pool;
 use crate::session::{self, Control, Out};
@@ -37,6 +39,7 @@ pub const CAPABILITIES: &[&str] = &[
     "punctuation",
     "languages",
     "models",
+    "model-download",
 ];
 
 #[derive(Debug, zbus::DBusError)]
@@ -100,6 +103,8 @@ pub struct Speech {
     pub pool: Arc<Mutex<Pool>>,
     pub engines: config::Source,
     pub events: async_channel::Sender<(u32, Out)>,
+    /// Model downloads in progress or failed.
+    pub downloads: downloads::States,
 }
 
 impl Speech {
@@ -235,18 +240,41 @@ impl Speech {
         Ok(())
     }
 
-    /// Optional in speech-v1; speechd's models come with the system.
-    fn download_model(&self, _id: String) -> Result<(), SpeechError> {
-        Err(SpeechError::NotSupported(
-            "speechd's models come with the system".into(),
-        ))
+    /// Fetches a catalogue model into the user's model folder; `Models`
+    /// shows it `downloading` with its `progress`, then `ready` (or
+    /// `failed`).
+    fn download_model(&self, id: String) -> Result<(), SpeechError> {
+        let model = catalogue::find(&id)
+            .ok_or_else(|| SpeechError::InvalidArgs(format!("{id:?} is not in the catalogue")))?;
+        let (_, installed) = self.stack().map_err(SpeechError::Failed)?;
+        if installed.iter().any(|m| m.id == id) {
+            return Ok(());
+        }
+        let dir = lock_pool(&self.pool).paths().data.clone();
+        let events = self.events.clone();
+        downloads::spawn(dir, model, Arc::clone(&self.downloads), move || {
+            let _ = events.send_blocking((0, Out::ModelsChanged));
+        })
+        .map_err(SpeechError::Failed)
     }
 
-    /// Optional in speech-v1; speechd's models come with the system.
-    fn remove_model(&self, _id: String) -> Result<(), SpeechError> {
-        Err(SpeechError::NotSupported(
-            "speechd's models come with the system".into(),
-        ))
+    /// Deletes a model the user installed. System models stay.
+    fn remove_model(&self, id: String) -> Result<(), SpeechError> {
+        let dir = lock_pool(&self.pool).paths().data.clone();
+        let failed = matches!(
+            self.downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id),
+            Some(downloads::State::Failed(_))
+        );
+        let removed = downloads::remove(&dir, &id);
+        let _ = self.events.send_blocking((0, Out::ModelsChanged));
+        match removed {
+            Ok(()) => Ok(()),
+            Err(_) if failed => Ok(()),
+            Err(why) => Err(SpeechError::InvalidArgs(why)),
+        }
     }
 
     /// `idle`, `starting`, `listening`, `finishing` (`transcribing` unused).
@@ -287,7 +315,12 @@ impl Speech {
     fn models(&self) -> Vec<HashMap<String, OwnedValue>> {
         let (list, installed) = self.stack().unwrap_or_default();
         let paths = lock_pool(&self.pool).paths().clone();
-        catalog::models(&paths, &list, &installed)
+        let states = self
+            .downloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        catalog::offer(catalog::models(&paths, &list, &installed), &states)
             .into_iter()
             .map(model_dict)
             .collect()
@@ -360,7 +393,10 @@ fn model_dict(m: catalog::ModelInfo) -> HashMap<String, OwnedValue> {
     put("id", Value::from(m.id));
     put("name", Value::from(m.name));
     put("languages", Value::from(m.languages));
-    put("state", Value::from("ready"));
+    put("state", Value::from(m.state));
+    if let Some(progress) = m.progress {
+        put("progress", Value::from(progress));
+    }
     put("on_device", Value::from(m.on_device));
     if let Some(size) = m.size {
         put("size", Value::from(size));

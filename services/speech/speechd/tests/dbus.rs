@@ -89,6 +89,7 @@ fn start_without_a_model_reports_no_model_then_stops() {
         Command::new(env!("CARGO_BIN_EXE_speechd"))
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env("XDG_CONFIG_HOME", &config)
+            .env("SPEECHD_DATA_DIR", &config)
             .env("SPEECHD_MOONSHINE_LIB", "/nonexistent/libmoonshine.so")
             .env("SPEECHD_MODELS", "/nonexistent")
             .spawn()
@@ -188,6 +189,7 @@ fn a_failing_remote_hands_the_same_audio_to_the_next_remote_over_dbus() {
         Command::new(env!("CARGO_BIN_EXE_speechd"))
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env("XDG_CONFIG_HOME", &config)
+            .env("SPEECHD_DATA_DIR", &config)
             .env("SPEECHD_PW_RECORD", &mic)
             .spawn()
             .unwrap(),
@@ -293,6 +295,7 @@ fn the_speech_v1_surface_answers() {
         Command::new(env!("CARGO_BIN_EXE_speechd"))
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env("XDG_CONFIG_HOME", &config)
+            .env("SPEECHD_DATA_DIR", &config)
             .env("SPEECHD_MODELS", "/nonexistent")
             .spawn()
             .unwrap(),
@@ -311,14 +314,29 @@ fn the_speech_v1_surface_answers() {
     assert_eq!(property::<String>(&conn, "DefaultLanguage"), "en");
     assert_eq!(property::<String>(&conn, "ProviderName"), "speechd");
     assert_eq!(property::<String>(&conn, "State"), "idle");
-    // The Moonshine entry has no files here, so only the remote one is listed.
+    // The Moonshine entry has no files here, so the remote one is the only
+    // ready model; the catalogue follows as available downloads.
     let models: Vec<HashMap<String, OwnedValue>> = property(&conn, "Models");
-    assert_eq!(models.len(), 1);
-    assert_eq!(String::try_from(models[0]["id"].clone()).unwrap(), "aka");
-    assert_eq!(
-        String::try_from(models[0]["state"].clone()).unwrap(),
-        "ready"
-    );
+    let state = |id: &str| {
+        models
+            .iter()
+            .find(|m| String::try_from(m["id"].clone()).unwrap() == id)
+            .map(|m| String::try_from(m["state"].clone()).unwrap())
+    };
+    assert_eq!(state("aka").as_deref(), Some("ready"));
+    assert_eq!(state("moonshine-medium"), None);
+    assert_eq!(state("whisper-base").as_deref(), Some("available"));
+    assert_eq!(state("moonshine-small").as_deref(), Some("available"));
+    assert!(caps.contains(&"model-download".to_owned()));
+    for (method, id) in [
+        ("DownloadModel", "no-such-model"),
+        ("RemoveModel", "whisper-base"),
+    ] {
+        let err = conn
+            .call_method(Some(NAME), PATH, Some(IFACE), method, &(id,))
+            .unwrap_err();
+        assert!(err.to_string().contains("InvalidArgs"), "{method}: {err}");
+    }
 
     let mut settings = HashMap::new();
     settings.insert(

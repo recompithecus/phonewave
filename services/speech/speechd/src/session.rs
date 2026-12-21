@@ -91,6 +91,8 @@ pub enum Out {
         message: String,
     },
     Stopped(&'static str),
+    /// Not a session event: the model list changed (a download moved).
+    ModelsChanged,
 }
 
 /// Samples per waveform bar: one bar per 60 ms.

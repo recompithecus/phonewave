@@ -94,6 +94,16 @@ as speech for the 8 s silence stop.
 `SPEECHD_PW_RECORD` replaces `pw-record` with any program that prints raw
 16 kHz mono f32 (the tests use a scripted mic).
 
+## Downloading models
+
+`DownloadModel(id)` fetches a model from speechd's pinned catalogue
+(`src/catalogue.rs`: Moonshine Small, Whisper Tiny, Base and Small; one
+SHA-256 per file) into `~/.local/share/speechd/models/<id>/`, and
+`RemoveModel(id)` deletes it. `Models` lists catalogue models as
+`available`, then `downloading` with `progress`, then `ready` (or `failed`).
+A file that does not match its hash is thrown away. Only Moonshine Medium
+is part of the system.
+
 ## Moonshine
 
 The on-device engine opens `libmoonshine.so` at run time

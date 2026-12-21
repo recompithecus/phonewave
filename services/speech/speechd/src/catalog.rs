@@ -3,7 +3,11 @@
 //! every listed model is `ready`; an on-device entry without its files is
 //! left out.
 
+use std::collections::HashMap;
+
+use crate::catalogue::CATALOGUE;
 use crate::config::{EngineEntry, EngineSpec};
+use crate::downloads::State;
 use crate::installed::Installed;
 use crate::pool::Paths;
 use crate::stack::languages;
@@ -15,6 +19,9 @@ pub struct ModelInfo {
     pub languages: Vec<String>,
     pub size: Option<u64>,
     pub on_device: bool,
+    /// speech-v1 `state`: ready, available, downloading, failed.
+    pub state: &'static str,
+    pub progress: Option<f64>,
 }
 
 fn folder_size(dir: &std::path::Path) -> Option<u64> {
@@ -39,6 +46,8 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                     languages: languages(&entry.spec),
                     size: folder_size(&dir),
                     on_device: true,
+                    state: "ready",
+                    progress: None,
                 })
             }
             EngineSpec::Remote { url, model, .. } => Some(ModelInfo {
@@ -47,6 +56,8 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                 languages: languages(&entry.spec),
                 size: None,
                 on_device: false,
+                state: "ready",
+                progress: None,
             }),
             EngineSpec::Whisper { model_path, .. } => model_path.is_file().then(|| ModelInfo {
                 id: entry.name.clone(),
@@ -57,9 +68,44 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                 languages: languages(&entry.spec),
                 size: std::fs::metadata(model_path).ok().map(|m| m.len()),
                 on_device: true,
+                state: "ready",
+                progress: None,
             }),
         })
         .collect()
+}
+
+/// Adds every catalogue model not already listed: `available`, or its
+/// download's state.
+pub fn offer(mut models: Vec<ModelInfo>, states: &HashMap<String, State>) -> Vec<ModelInfo> {
+    for m in CATALOGUE {
+        if models.iter().any(|x| x.id == m.id) {
+            continue;
+        }
+        let (state, progress) = match states.get(m.id) {
+            Some(State::Downloading(p)) => ("downloading", Some(*p)),
+            Some(State::Failed(_)) => ("failed", None),
+            None => ("available", None),
+        };
+        let languages = if m.languages.is_empty() {
+            crate::whisper::LANGUAGES
+                .iter()
+                .map(|l| (*l).to_owned())
+                .collect()
+        } else {
+            m.languages.iter().map(|l| (*l).to_owned()).collect()
+        };
+        models.push(ModelInfo {
+            id: m.id.into(),
+            name: m.name.into(),
+            languages,
+            size: Some(m.size()),
+            on_device: true,
+            state,
+            progress,
+        });
+    }
+    models
 }
 
 fn capital(word: &str) -> String {

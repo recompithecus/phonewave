@@ -43,6 +43,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ))),
         engines: config::Source::from_env(),
         events: tx,
+        downloads: Default::default(),
     };
     let connection = Builder::session()?
         .name(SERVICE_NAME)?

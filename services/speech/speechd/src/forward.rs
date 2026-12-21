@@ -78,6 +78,11 @@ pub async fn forward(
             } => Speech::engine_changed(e, id, &from, &to, &code, &message).await?,
             Out::Error { code, message } => Speech::error(e, id, &code, &message).await?,
             Out::Stopped(reason) => Speech::stopped(e, id, reason).await?,
+            Out::ModelsChanged => {
+                let speech = iface.get().await;
+                speech.models_changed(e).await?;
+                speech.languages_changed(e).await?;
+            }
         }
     }
     Ok(())

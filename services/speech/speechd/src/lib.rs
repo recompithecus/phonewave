@@ -4,9 +4,11 @@
 
 pub mod capture;
 pub mod catalog;
+pub mod catalogue;
 pub mod chain;
 pub mod config;
 pub mod dbus_api;
+pub mod downloads;
 pub mod engine;
 pub mod forward;
 pub mod installed;

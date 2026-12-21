@@ -5,9 +5,10 @@
 //! made by hand.
 //!
 //! ```toml
-//! engine = "whisper"                     # whisper (more engines later)
+//! engine = "whisper"                     # whisper or moonshine
 //! name = "Whisper Base (multilingual)"
-//! file = "ggml-base.bin"                 # inside the folder
+//! file = "ggml-base.bin"                 # whisper: the model file in the folder
+//! # size = "small"                      # moonshine: the folder is the model
 //! languages = []                         # empty: all the engine's languages
 //! ```
 
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::config::{EngineEntry, EngineSpec};
+use crate::moonshine::Size;
 
 pub const MANIFEST: &str = "model.toml";
 
@@ -24,7 +26,8 @@ pub const MANIFEST: &str = "model.toml";
 struct Manifest {
     engine: String,
     name: String,
-    file: String,
+    file: Option<String>,
+    size: Option<String>,
     #[serde(default)]
     languages: Vec<String>,
 }
@@ -56,15 +59,31 @@ fn read(folder: &Path) -> Result<Installed, String> {
         .ok_or("no folder name")?;
     let text = std::fs::read_to_string(folder.join(MANIFEST)).map_err(|e| e.to_string())?;
     let m: Manifest = toml::from_str(&text).map_err(|e| e.to_string())?;
-    let file = folder.join(&m.file);
-    if !file.is_file() {
-        return Err(format!("{} is missing", file.display()));
-    }
     let spec = match m.engine.as_str() {
-        "whisper" => EngineSpec::Whisper {
-            model_path: file,
-            languages: m.languages,
-        },
+        "whisper" => {
+            let file = folder.join(m.file.as_deref().ok_or("whisper needs file")?);
+            if !file.is_file() {
+                return Err(format!("{} is missing", file.display()));
+            }
+            EngineSpec::Whisper {
+                model_path: file,
+                languages: m.languages,
+            }
+        }
+        "moonshine" => {
+            let size = m
+                .size
+                .as_deref()
+                .and_then(Size::parse)
+                .ok_or("moonshine needs size small or medium")?;
+            if !folder.join("tokenizer.bin").is_file() {
+                return Err(format!("{} has no tokenizer.bin", folder.display()));
+            }
+            EngineSpec::Moonshine {
+                size,
+                model_dir: Some(folder.to_owned()),
+            }
+        }
         other => return Err(format!("unknown engine {other:?}")),
     };
     Ok(Installed {
