@@ -1,4 +1,3 @@
-| | `Address6` | `s`: `2607:fb91::2a/64`, while connected with IPv6; empty without |
 # dmail design
 
 MVP on `aston`: SMS, mobile data with a toggle and the network type (2G to
@@ -747,6 +746,7 @@ Changes go out as PropertiesChanged.
 | | `Interface` | `s` |
 | | `Apn` | `s`: in use or being tried |
 | | `Address` | `s`: `10.0.0.2/30`, while connected |
+| | `Address6` | `s`: `2607:fb91::2a/64`, while connected with IPv6; empty without |
 | | `Dns` | `as`: the carrier's servers, while connected |
 | | `Mtu` | `u`, while connected |
 | | `Since` | `x`: when the session came up, 0 unless connected |
