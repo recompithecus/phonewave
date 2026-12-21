@@ -84,6 +84,13 @@ impl Chain {
         self.entries
     }
 
+    /// Tells every entry the session's language.
+    pub fn set_language(&mut self, language: &str) {
+        for entry in &mut self.entries {
+            entry.engine.set_language(language);
+        }
+    }
+
     /// The label of the entry serving now.
     pub fn serving(&self) -> Option<&str> {
         self.entries.get(self.index).map(|e| e.label.as_str())

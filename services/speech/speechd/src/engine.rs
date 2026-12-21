@@ -95,6 +95,10 @@ pub trait Engine: Send {
     /// True when `poll` returns partials while the user speaks.
     fn streaming(&self) -> bool;
 
+    /// The session's language (BCP 47; empty means the engine's choice).
+    /// Engines with one language ignore it.
+    fn set_language(&mut self, _language: &str) {}
+
     /// Starts a new utterance stream. Loads the model on first use.
     fn begin(&mut self) -> Result<(), EngineError>;
 

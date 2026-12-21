@@ -14,12 +14,14 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::capture::PwRecord;
-use crate::catalog::{self, LANGUAGES};
+use crate::catalog;
 use crate::chain::Chain;
 use crate::config::{self, EngineEntry};
+use crate::installed::{self, Installed};
 use crate::pool::Pool;
 use crate::session::{self, Control, Out};
-use crate::start_options::{self, StartOptions};
+use crate::stack;
+use crate::start_options;
 
 pub const SERVICE_NAME: &str = "org.denialwm.Speech";
 pub const OBJECT_PATH: &str = "/org/denialwm/Speech";
@@ -100,33 +102,13 @@ pub struct Speech {
     pub events: async_channel::Sender<(u32, Out)>,
 }
 
-/// Puts the entry named `model` first; `None` when no entry has that name.
-pub fn model_first(mut list: Vec<EngineEntry>, model: &str) -> Option<Vec<EngineEntry>> {
-    let at = list.iter().position(|e| e.name == model)?;
-    let entry = list.remove(at);
-    list.insert(0, entry);
-    Some(list)
-}
-
-/// Why a session cannot start, as speech-v1's `Error` code and message.
-fn refusal(
-    options: &StartOptions,
-    language: &str,
-    list: Vec<EngineEntry>,
-) -> Result<Vec<EngineEntry>, (&'static str, String)> {
-    if !start_options::offers(LANGUAGES, language) {
-        return Err((
-            "no-language",
-            format!(
-                "language {language:?} is not offered (offered: {})",
-                LANGUAGES.join(", ")
-            ),
-        ));
-    }
-    match &options.model {
-        None => Ok(list),
-        Some(model) => model_first(list, model)
-            .ok_or_else(|| ("no-language", format!("model {model:?} is not offered"))),
+impl Speech {
+    /// The whole stack: configured entries, then installed models.
+    fn stack(&self) -> Result<(Vec<EngineEntry>, Vec<Installed>), String> {
+        let configured = self.engines.engines()?;
+        let data = lock_pool(&self.pool).paths().data.clone();
+        let installed = installed::scan(&data);
+        Ok((stack::combined(configured, &installed), installed))
     }
 }
 
@@ -140,7 +122,8 @@ impl Speech {
         options: HashMap<String, OwnedValue>,
     ) -> Result<u32, SpeechError> {
         let mut options = start_options::parse(&options).map_err(SpeechError::InvalidArgs)?;
-        let list = self.engines.engines().map_err(SpeechError::Failed)?;
+        let (list, _) = self.stack().map_err(SpeechError::Failed)?;
+        let explicit_model = options.model.is_some();
         let (control_tx, control_rx) = std::sync::mpsc::channel();
         let (id, language) = {
             let mut s = lock(&self.shared);
@@ -171,19 +154,25 @@ impl Speech {
                 let mut emit = |out: Out| {
                     let _ = events.send_blocking((id, out));
                 };
-                let list = match refusal(&options, &language, list) {
+                lock_pool(&pool).retain(&list);
+                let model = options.model.as_deref();
+                let chosen = stack::for_session(list.clone(), &language, model).or_else(|e| {
+                    // A default model that does not speak this language steps aside.
+                    if explicit_model {
+                        Err(e)
+                    } else {
+                        stack::for_session(list, &language, None)
+                    }
+                });
+                let list = match chosen {
                     Ok(list) => list,
                     Err((code, message)) => return session::refuse(&mut emit, code, message),
                 };
                 let entries = lock_pool(&pool).take(&list);
                 let source = PwRecord::from_env();
-                let chain = session::run(
-                    Chain::new(entries),
-                    &source,
-                    control_rx,
-                    options.session,
-                    &mut emit,
-                );
+                let mut chain = Chain::new(entries);
+                chain.set_language(&language);
+                let chain = session::run(chain, &source, control_rx, options.session, &mut emit);
                 lock_pool(&pool).give_back(list, chain.into_entries());
             })
             .map_err(|e| SpeechError::Failed(e.to_string()))?;
@@ -283,7 +272,9 @@ impl Speech {
 
     #[zbus(property)]
     fn languages(&self) -> Vec<String> {
-        LANGUAGES.iter().map(|l| (*l).to_owned()).collect()
+        self.stack()
+            .map(|(list, _)| stack::offered(&list))
+            .unwrap_or_default()
     }
 
     #[zbus(property)]
@@ -294,9 +285,9 @@ impl Speech {
     /// One entry per engine entry that can serve now.
     #[zbus(property)]
     fn models(&self) -> Vec<HashMap<String, OwnedValue>> {
-        let list = self.engines.engines().unwrap_or_default();
+        let (list, installed) = self.stack().unwrap_or_default();
         let paths = lock_pool(&self.pool).paths().clone();
-        catalog::models(&paths, &list)
+        catalog::models(&paths, &list, &installed)
             .into_iter()
             .map(model_dict)
             .collect()
@@ -395,33 +386,3 @@ fn lock_pool(pool: &Arc<Mutex<Pool>>) -> MutexGuard<'_, Pool> {
 }
 
 pub use crate::forward::forward;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_named_model_goes_first() {
-        let list = config::parse("[[engine]]\ntype = \"moonshine\"\nsize = \"medium\"\n[[engine]]\ntype = \"moonshine\"\nsize = \"small\"").unwrap();
-        let names = |l: &[EngineEntry]| l.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
-        let moved = model_first(list.clone(), "moonshine-small").unwrap();
-        assert_eq!(names(&moved), ["moonshine-small", "moonshine-medium"]);
-        assert!(model_first(list, "whisper").is_none());
-    }
-
-    #[test]
-    fn other_languages_and_unknown_models_are_refused_with_no_language() {
-        let list = config::default_list();
-        let opts = StartOptions::default();
-        assert!(refusal(&opts, "en-GB", list.clone()).is_ok());
-        assert_eq!(
-            refusal(&opts, "de", list.clone()).unwrap_err().0,
-            "no-language"
-        );
-        let opts = StartOptions {
-            model: Some("nope".into()),
-            ..StartOptions::default()
-        };
-        assert_eq!(refusal(&opts, "en", list).unwrap_err().0, "no-language");
-    }
-}

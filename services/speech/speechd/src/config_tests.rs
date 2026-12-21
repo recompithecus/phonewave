@@ -70,7 +70,8 @@ fn a_literal_key_is_refused() {
 fn bad_lists_are_refused() {
     for (text, needle) in [
         ("", "no [[engine]]"),
-        ("[[engine]]\ntype = \"whisper\"", "unknown type"),
+        ("[[engine]]\ntype = \"kaldi\"", "unknown type"),
+        ("[[engine]]\ntype = \"whisper\"", "needs model_path"),
         ("[[engine]]\ntype = \"remote\"", "needs url"),
         ("[[engine]]\ntype = \"remote\"\nurl = \"ftp://x\"", "http"),
         (
@@ -89,4 +90,20 @@ fn bad_lists_are_refused() {
         let err = parse(text).unwrap_err();
         assert!(err.contains(needle), "{text:?}: {err}");
     }
+}
+
+#[test]
+fn a_whisper_entry_names_itself_after_its_file() {
+    let list = parse(
+        "[[engine]]\ntype = \"whisper\"\nmodel_path = \"/m/ggml-base.bin\"\nlanguages = [\"de\"]",
+    )
+    .unwrap();
+    assert_eq!(list[0].name, "whisper-base");
+    assert_eq!(
+        list[0].spec,
+        EngineSpec::Whisper {
+            model_path: "/m/ggml-base.bin".into(),
+            languages: vec!["de".into()]
+        }
+    );
 }

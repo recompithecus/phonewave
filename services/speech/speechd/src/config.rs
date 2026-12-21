@@ -67,6 +67,11 @@ pub enum EngineSpec {
         key: Option<SecretRef>,
         timeout_ms: u64,
     },
+    /// A whisper.cpp ggml model. `languages` empty means all of Whisper's.
+    Whisper {
+        model_path: PathBuf,
+        languages: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -95,6 +100,8 @@ struct RawEntry {
     model: Option<String>,
     key: Option<String>,
     timeout_ms: Option<u64>,
+    model_path: Option<PathBuf>,
+    languages: Option<Vec<String>>,
 }
 
 pub const DEFAULT_REMOTE_TIMEOUT_MS: u64 = 8000;
@@ -194,11 +201,34 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
                 timeout_ms,
             }
         }
-        other => return Err(at(&format!("unknown type {other:?} (moonshine, remote)"))),
+        "whisper" => {
+            let model_path = raw
+                .model_path
+                .ok_or_else(|| at("whisper needs model_path"))?;
+            if raw.url.is_some() || raw.key.is_some() {
+                return Err(at("url and key are for remote entries"));
+            }
+            EngineSpec::Whisper {
+                model_path,
+                languages: raw.languages.unwrap_or_default(),
+            }
+        }
+        other => {
+            return Err(at(&format!(
+                "unknown type {other:?} (moonshine, remote, whisper)"
+            )));
+        }
     };
     let name = raw.name.unwrap_or_else(|| match &spec {
         EngineSpec::Moonshine { size, .. } => format!("moonshine-{}", size.as_str()),
         EngineSpec::Remote { .. } => format!("remote-{}", index + 1),
+        EngineSpec::Whisper { model_path, .. } => format!(
+            "whisper-{}",
+            model_path.file_stem().map_or("model".into(), |s| s
+                .to_string_lossy()
+                .trim_start_matches("ggml-")
+                .to_owned())
+        ),
     });
     Ok(EngineEntry { name, spec })
 }

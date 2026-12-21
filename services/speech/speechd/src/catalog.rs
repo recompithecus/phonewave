@@ -4,10 +4,9 @@
 //! left out.
 
 use crate::config::{EngineEntry, EngineSpec};
+use crate::installed::Installed;
 use crate::pool::Paths;
-
-/// Every language speechd's models transcribe today.
-pub const LANGUAGES: &[&str] = &["en"];
+use crate::stack::languages;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelInfo {
@@ -29,8 +28,7 @@ fn folder_size(dir: &std::path::Path) -> Option<u64> {
     )
 }
 
-pub fn models(paths: &Paths, list: &[EngineEntry]) -> Vec<ModelInfo> {
-    let english = vec!["en".to_owned()];
+pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> Vec<ModelInfo> {
     list.iter()
         .filter_map(|entry| match &entry.spec {
             EngineSpec::Moonshine { size, model_dir } => {
@@ -38,7 +36,7 @@ pub fn models(paths: &Paths, list: &[EngineEntry]) -> Vec<ModelInfo> {
                 dir.join("tokenizer.bin").is_file().then(|| ModelInfo {
                     id: entry.name.clone(),
                     name: format!("Moonshine {} (English, streaming)", capital(size.as_str())),
-                    languages: english.clone(),
+                    languages: languages(&entry.spec),
                     size: folder_size(&dir),
                     on_device: true,
                 })
@@ -46,9 +44,19 @@ pub fn models(paths: &Paths, list: &[EngineEntry]) -> Vec<ModelInfo> {
             EngineSpec::Remote { url, model, .. } => Some(ModelInfo {
                 id: entry.name.clone(),
                 name: model.clone().unwrap_or_else(|| url.clone()),
-                languages: english.clone(),
+                languages: languages(&entry.spec),
                 size: None,
                 on_device: false,
+            }),
+            EngineSpec::Whisper { model_path, .. } => model_path.is_file().then(|| ModelInfo {
+                id: entry.name.clone(),
+                name: installed
+                    .iter()
+                    .find(|m| m.id == entry.name)
+                    .map_or_else(|| format!("Whisper {}", entry.name), |m| m.name.clone()),
+                languages: languages(&entry.spec),
+                size: std::fs::metadata(model_path).ok().map(|m| m.len()),
+                on_device: true,
             }),
         })
         .collect()
@@ -77,6 +85,8 @@ mod tests {
         let paths = Paths {
             library: "/x.so".into(),
             models: dir.clone(),
+            whisper: "/w.so".into(),
+            data: "/d".into(),
         };
         let list = config::parse(
             "[[engine]]\nname = \"aka\"\ntype = \"remote\"\nurl = \"http://aka:8178/v1/audio/transcriptions\"\nmodel = \"large-v3-turbo\"\n\
@@ -84,7 +94,7 @@ mod tests {
              [[engine]]\ntype = \"moonshine\"\nsize = \"small\"\n",
         )
         .unwrap();
-        let got = models(&paths, &list);
+        let got = models(&paths, &list, &[]);
         let ids: Vec<_> = got.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
             ids,

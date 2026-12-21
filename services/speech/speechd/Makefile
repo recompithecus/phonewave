@@ -21,3 +21,12 @@ install:
 	install -Dm644 packaging/org.denialwm.Speech.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.denialwm.Speech.service
 	sed -i 's|/usr/bin/speechd|$(PREFIX)/bin/speechd|g' $(DESTDIR)$(PREFIX)/lib/systemd/user/speechd.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.denialwm.Speech.service
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/speechd/LICENSE
+
+# The whisper.cpp shim (shim/whisper-shim.c), linked against the system's
+# libwhisper. speechd opens it with dlopen (SPEECHD_WHISPER_LIB).
+WHISPER_CFLAGS ?= $(shell pkg-config --cflags --libs whisper 2>/dev/null || echo -lwhisper)
+.PHONY: shim install-shim
+shim:
+	$(CC) -O2 -Wall -Wextra -shared -fPIC shim/whisper-shim.c -o target/libspeechd-whisper.so $(WHISPER_CFLAGS)
+install-shim: shim
+	install -Dm755 target/libspeechd-whisper.so $(DESTDIR)$(PREFIX)/lib/speechd/libspeechd-whisper.so

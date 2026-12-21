@@ -1,38 +1,60 @@
-//! Builds engines from the configured list and keeps them between
-//! sessions, so a loaded model is not loaded again for the next dictation.
+//! Builds engines from the stack and keeps them between sessions, so a
+//! loaded model is not loaded again for the next dictation.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-
 use std::sync::Arc;
 
 use crate::chain::Entry;
 use crate::config::{EngineEntry, EngineSpec};
 use crate::engine::Engine;
+use crate::installed;
 use crate::keys::KeyResolver;
 use crate::moonshine::{Moonshine, Size};
 use crate::remote::Remote;
+use crate::whisper::Whisper;
 
-/// Where the on-device runtime and models are. The Nix package sets both.
+/// Where the on-device runtimes and models are. The Nix package sets the
+/// libraries and the system models; user models live in `data`.
 #[derive(Clone, Debug)]
 pub struct Paths {
     /// `libmoonshine.so`.
     pub library: PathBuf,
     /// A folder holding `medium-streaming-en/` and `small-streaming-en/`.
     pub models: PathBuf,
+    /// speechd's whisper.cpp shim, `libspeechd-whisper.so`.
+    pub whisper: PathBuf,
+    /// Models the user installed (`installed.rs`).
+    pub data: PathBuf,
+}
+
+fn setting(name: &str, built: Option<&str>, fallback: &str) -> PathBuf {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .or_else(|| built.map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(fallback))
 }
 
 impl Paths {
     pub fn from_env() -> Self {
-        let library = std::env::var_os("SPEECHD_MOONSHINE_LIB")
-            .map(PathBuf::from)
-            .or_else(|| option_env!("SPEECHD_MOONSHINE_LIB").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("libmoonshine.so"));
-        let models = std::env::var_os("SPEECHD_MODELS")
-            .map(PathBuf::from)
-            .or_else(|| option_env!("SPEECHD_MODELS").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("/usr/share/speechd/models"));
-        Self { library, models }
+        Self {
+            library: setting(
+                "SPEECHD_MOONSHINE_LIB",
+                option_env!("SPEECHD_MOONSHINE_LIB"),
+                "libmoonshine.so",
+            ),
+            models: setting(
+                "SPEECHD_MODELS",
+                option_env!("SPEECHD_MODELS"),
+                "/usr/share/speechd/models",
+            ),
+            whisper: setting(
+                "SPEECHD_WHISPER_LIB",
+                option_env!("SPEECHD_WHISPER_LIB"),
+                "/usr/lib/speechd/libspeechd-whisper.so",
+            ),
+            data: installed::default_dir(),
+        }
     }
 
     pub fn model_dir(&self, size: Size) -> PathBuf {
@@ -47,16 +69,16 @@ pub struct Pool {
 }
 
 impl Pool {
-    pub fn paths(&self) -> &Paths {
-        &self.paths
-    }
-
     pub fn new(paths: Paths, keys: Arc<dyn KeyResolver>) -> Self {
         Self {
             paths,
             keys,
             idle: HashMap::new(),
         }
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
     }
 
     fn build(&self, entry: &EngineEntry) -> Box<dyn Engine> {
@@ -80,22 +102,30 @@ impl Pool {
                 *timeout_ms,
                 Arc::clone(&self.keys),
             )),
+            EngineSpec::Whisper { model_path, .. } => Box::new(Whisper::new(
+                entry.name.clone(),
+                self.paths.whisper.clone(),
+                model_path.clone(),
+            )),
         }
     }
 
+    /// Drops kept engines whose entry left the stack (frees their models).
+    pub fn retain(&mut self, stack: &[EngineEntry]) {
+        self.idle.retain(|entry, _| stack.contains(entry));
+    }
+
     /// Engines for `list`, in order: kept ones where the entry is unchanged.
-    /// Engines for entries no longer listed are dropped (their models freed).
     pub fn take(&mut self, list: &[EngineEntry]) -> Vec<Entry> {
-        let mut out = Vec::with_capacity(list.len());
-        for entry in list {
-            let engine = self.idle.remove(entry).unwrap_or_else(|| self.build(entry));
-            out.push(Entry {
-                label: entry.name.clone(),
-                engine,
-            });
-        }
-        self.idle.clear();
-        out
+        list.iter()
+            .map(|entry| {
+                let engine = self.idle.remove(entry).unwrap_or_else(|| self.build(entry));
+                Entry {
+                    label: entry.name.clone(),
+                    engine,
+                }
+            })
+            .collect()
     }
 
     pub fn give_back(&mut self, list: Vec<EngineEntry>, entries: Vec<Entry>) {
@@ -110,34 +140,35 @@ mod tests {
     use super::*;
     use crate::config;
 
+    fn paths() -> Paths {
+        Paths {
+            library: "/x.so".into(),
+            models: "/m".into(),
+            whisper: "/w.so".into(),
+            data: "/d".into(),
+        }
+    }
+
     #[test]
-    fn engines_are_kept_for_an_unchanged_entry_and_dropped_otherwise() {
-        let mut pool = Pool::new(
-            Paths {
-                library: "/x.so".into(),
-                models: "/m".into(),
-            },
-            Arc::new(crate::keys::StaticKeys::default()),
-        );
+    fn engines_are_kept_while_their_entry_is_in_the_stack() {
+        let mut pool = Pool::new(paths(), Arc::new(crate::keys::StaticKeys::default()));
         let list = config::default_list();
         let entries = pool.take(&list);
         assert_eq!(entries[0].label, "moonshine-medium");
         pool.give_back(list.clone(), entries);
         assert_eq!(pool.idle.len(), 1);
+        pool.retain(&list);
+        assert_eq!(pool.idle.len(), 1);
         let other = config::parse("[[engine]]\ntype = \"moonshine\"\nsize = \"small\"").unwrap();
-        let entries = pool.take(&other);
-        assert_eq!(entries[0].label, "moonshine-small");
+        pool.retain(&other);
         assert!(pool.idle.is_empty());
+        assert_eq!(pool.take(&other)[0].label, "moonshine-small");
     }
 
     #[test]
     fn model_dirs_follow_the_size() {
-        let paths = Paths {
-            library: "/x.so".into(),
-            models: "/m".into(),
-        };
         assert_eq!(
-            paths.model_dir(Size::Small),
+            paths().model_dir(Size::Small),
             PathBuf::from("/m/small-streaming-en")
         );
     }
