@@ -192,6 +192,11 @@ and the DNS through resolved, as below, and logs why. Tested on asama
 the profile lives in `/run`, so a NetworkManager restart keeps it.
 QMI only for now: the SIT and AT data paths still set their links up
 themselves.
+The unit starts after NetworkManager: a session that comes up while
+NetworkManager is not on the bus is set up by dmail, and NetworkManager then
+shows the link as connected externally, not metered, until the next session
+(tested: traffic went on). dmail does not yet follow NetworkManager starting
+later.
 
 **Default route metric 10000.** NetworkManager gives Wi-Fi 600 by default
 (aston's profile sets 3015), so Wi-Fi wins. NetworkManager adds 20000 to the

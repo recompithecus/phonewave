@@ -1,6 +1,9 @@
 [Unit]
 Description=Modem service
-After=dbus.service
+# After NetworkManager, where it runs: a session that comes up before it
+# is on the bus is set up by dmail itself, and NetworkManager then shows
+# the link as external, not metered, until the next session.
+After=dbus.service NetworkManager.service
 Conflicts=ModemManager.service
 
 [Service]
