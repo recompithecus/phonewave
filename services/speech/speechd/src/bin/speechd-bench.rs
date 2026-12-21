@@ -224,7 +224,11 @@ fn report(
         ),
         _ => format!("moonshine:{}", args.size.as_str()),
     };
-    let label = if args.partials { label } else { format!("{label}:no-partials") };
+    let label = if args.partials {
+        label
+    } else {
+        format!("{label}:no-partials")
+    };
     println!(
         "{{\"engine\":\"{label}\",\"mode\":\"{}\",\"interval_ms\":{},\"audio_s\":{:.2},\"load_ms\":{:.0},\
 \"rtf\":{:.3},\"polls\":{},\"first_words_after_onset_ms\":{:.0},\

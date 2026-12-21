@@ -15,8 +15,20 @@ use crate::engine::{Engine, EngineError, SAMPLE_RATE, Update};
 use ffi::{Model, Shim};
 use phraser::{Phraser, Step};
 
-/// New audio between two partial decodes of the open phrase.
+/// New audio between two partial decodes of the open phrase, at least.
 const PARTIAL_EVERY: usize = SAMPLE_RATE as usize; // 1 s
+
+/// A partial waits for at least this many times the last decode's time
+/// of new audio, so a slow model spends at most half the CPU on partials
+/// and never falls behind the speaker.
+const PARTIAL_COST_FACTOR: u32 = 2;
+
+/// Samples of new audio before the next partial, after a decode that took
+/// `last`.
+pub fn partial_gap(last: std::time::Duration) -> usize {
+    let paced = (last * PARTIAL_COST_FACTOR).as_secs_f64() * f64::from(SAMPLE_RATE);
+    PARTIAL_EVERY.max(paced as usize)
+}
 
 /// Whisper's languages (whisper.cpp `g_lang`), for `Languages`.
 pub const LANGUAGES: &[&str] = &[
@@ -38,6 +50,8 @@ pub struct Whisper {
     language: String,
     phraser: Phraser,
     phrase: u32,
+    /// How long the last decode took.
+    last_decode: std::time::Duration,
     /// Partial decodes on (off makes only Finals, at pauses).
     pub partials: bool,
 }
@@ -70,6 +84,7 @@ impl Whisper {
             language: "auto".into(),
             phraser: Phraser::default(),
             phrase: 0,
+            last_decode: std::time::Duration::ZERO,
             partials: true,
         }
     }
@@ -158,7 +173,11 @@ impl Engine for Whisper {
     }
 
     fn poll(&mut self) -> Result<Vec<Update>, EngineError> {
-        let every = if self.partials { PARTIAL_EVERY } else { 0 };
+        let every = if self.partials {
+            partial_gap(self.last_decode)
+        } else {
+            0
+        };
         match self.phraser.step(every) {
             Step::Nothing => Ok(Vec::new()),
             Step::Final => self.final_update(),
@@ -199,6 +218,14 @@ mod tests {
             assert!(is_noise(t), "{t}");
         }
         assert!(!is_noise("Hello (there)"));
+    }
+
+    #[test]
+    fn slow_decodes_space_out_partials() {
+        use std::time::Duration;
+        assert_eq!(partial_gap(Duration::ZERO), 16_000);
+        assert_eq!(partial_gap(Duration::from_millis(400)), 16_000);
+        assert_eq!(partial_gap(Duration::from_millis(1500)), 48_000);
     }
 
     #[test]

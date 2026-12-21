@@ -77,12 +77,15 @@ char *sw_transcribe(void *ctx, const float *pcm, int n, const char *lang, int n_
     p.suppress_blank = true;
     /* Whisper pads every input to a 30 s window (1500 encoder positions,
      * one per 320 samples). A phrase of a few seconds needs only its own
-     * length: encode that, plus a margin, rounded up to 64. On asama this
-     * makes a short phrase several times cheaper. */
+     * length: encode that plus a margin, but at least 768 positions; below
+     * that the small models start to repeat themselves. On asama, 768
+     * halves base's cost on a 30 s clip (RTF 0.98 -> 0.53) with the same
+     * text (2026-12-21). SPEECHD_WHISPER_CTX_MIN and
+     * SPEECHD_WHISPER_TEMP_INC tune it. */
     int actx = (n + 319) / 320 + 64;
     actx = (actx + 63) / 64 * 64;
     const char *floor_env = getenv("SPEECHD_WHISPER_CTX_MIN");
-    int floor = floor_env ? atoi(floor_env) : 1500;
+    int floor = floor_env ? atoi(floor_env) : 768;
     if (actx < floor) actx = floor;
     p.audio_ctx = actx < 1500 ? actx : 0;
     const char *inc_env = getenv("SPEECHD_WHISPER_TEMP_INC");
