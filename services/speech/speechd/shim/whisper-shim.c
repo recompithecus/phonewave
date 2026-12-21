@@ -81,7 +81,12 @@ char *sw_transcribe(void *ctx, const float *pcm, int n, const char *lang, int n_
      * makes a short phrase several times cheaper. */
     int actx = (n + 319) / 320 + 64;
     actx = (actx + 63) / 64 * 64;
+    const char *floor_env = getenv("SPEECHD_WHISPER_CTX_MIN");
+    int floor = floor_env ? atoi(floor_env) : 1500;
+    if (actx < floor) actx = floor;
     p.audio_ctx = actx < 1500 ? actx : 0;
+    const char *inc_env = getenv("SPEECHD_WHISPER_TEMP_INC");
+    if (inc_env) p.temperature_inc = (float)atof(inc_env);
     if (whisper_full(wctx, p, pcm, n) != 0) return NULL;
 
     int segments = whisper_full_n_segments(wctx);
