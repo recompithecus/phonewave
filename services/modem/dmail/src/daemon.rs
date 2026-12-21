@@ -18,7 +18,7 @@ use async_signal::Signals;
 use futures_lite::{StreamExt, future};
 
 use crate::bus::{self, Bus, Command, Error, LocationProps, ModemProps, Reply, now};
-use crate::config::{self, Device, Settings};
+use crate::config::{self, Device, Qmap, Settings};
 use crate::ims::{self, Registration};
 use crate::netlink::{self, Netlink, RouteWatch};
 use crate::qmi::{self, Client, Message, service};
@@ -291,6 +291,7 @@ impl Daemon<'_> {
                 Command::NameLost(name) => {
                     self.location.remove(&name);
                 }
+                Command::Unlocked => {}
             }
         }
     }
@@ -419,6 +420,7 @@ impl Daemon<'_> {
             m,
             netlink: Netlink::new().map_err(|e| format!("rtnetlink: {e}"))?,
             endpoint: self.device.endpoint()?,
+            qmap: self.device.data.qmap().ok_or("qmap is \"v4\" or \"v5\"")?,
             sim: Sim::Missing,
             attached: false,
             port_ready: false,
@@ -651,7 +653,8 @@ fn log_call(d: &Daemon<'_>, t: &Tracked) {
         .unwrap()
         .log_call(&t.call.number, t.call.incoming, outcome, times);
     match logged {
-        Ok(id) => d.bus.call_logged(id),
+        Ok(Some(id)) => d.bus.call_logged(id),
+        Ok(None) => {}
         Err(e) => log(format!("logging call {}: {e}", t.call.id)),
     }
 }
@@ -991,6 +994,8 @@ struct Life {
     m: Modem,
     netlink: Netlink,
     endpoint: data::Endpoint,
+    /// The data port's framing, from the device file.
+    qmap: Qmap,
     sim: Sim,
     /// Registered with packet service attached.
     attached: bool,
@@ -1362,7 +1367,7 @@ impl Life {
         let report = move |r| {
             let _ = tx.try_send(Event::Ims(r));
         };
-        Some(d.ex.spawn(ims::run(config, parent, self.endpoint, report)))
+        Some(d.ex.spawn(ims::run(config, parent, self.endpoint, self.qmap, report)))
     }
 
     async fn on_ims(&mut self, d: &Daemon<'_>, props: &mut ModemProps, r: Registration) {
@@ -1493,7 +1498,12 @@ impl Life {
         // The link is dmail's alone: whatever is left of it is stale.
         self.drop_link();
         self.netlink
-            .add_rmnet(&cfg.ipa_netdev, LINK, MUX_ID.into(), netlink::RMNET_FLAGS)
+            .add_rmnet(
+                &cfg.ipa_netdev,
+                LINK,
+                MUX_ID.into(),
+                netlink::rmnet_flags(self.qmap),
+            )
             .map_err(net)?;
 
         // The link's IPv6 address is the network's, none of the kernel's.
@@ -1601,6 +1611,7 @@ impl Life {
         data::set_format(
             &self.m.wda,
             self.endpoint,
+            self.qmap,
             cfg.dl_datagrams,
             cfg.dl_datagram_size,
         )
@@ -1846,6 +1857,8 @@ impl Life {
                     log(format!("location: {e:?}"));
                 }
             }
+            // This modem fetches no MMS.
+            Command::Unlocked => {}
             Command::Hold(id, hold, reply) => {
                 let states: Vec<_> = self
                     .calls
@@ -2052,7 +2065,9 @@ pub(crate) async fn receive(d: &Daemon<'_>, tpdu: &[u8], announce: bool) {
     let m = match pdu::decode(tpdu) {
         Ok(pdu::Tpdu::Deliver(m)) => m,
         Ok(pdu::Tpdu::StatusReport(r)) => return settle(d, &r).await,
-        Ok(pdu::Tpdu::PortData(p)) => return port_data(d, tpdu, &p),
+        Ok(pdu::Tpdu::PortData(p)) => {
+            return port_data(&mut d.store.lock().unwrap(), tpdu, &p, now());
+        }
         Err(e) => {
             log(format!("undecodable SMS: {e}"));
             return;
@@ -2085,8 +2100,9 @@ const MMS_EXPIRY: i64 = 7 * 24 * 60 * 60;
 /// until the message is fetched (on a SIT modem; see sit::life). A push
 /// split over several SMS waits in the store for its other parts: the SMS
 /// are acked as they come, so a part held only in memory would be lost.
-/// Every backend sends its port data here.
-pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
+/// Every backend sends its port data here, as does the unlock with what came
+/// while the phone was locked (`now` is when it came).
+pub(crate) fn port_data(store: &mut Store, tpdu: &[u8], p: &pdu::PortData, now: i64) {
     use crate::mms::{self, pdu::Expiry};
     if p.port != mms::WAP_PUSH_PORT {
         return log(format!(
@@ -2098,7 +2114,7 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
     let joined;
     let data = match p.part {
         None => &p.data,
-        Some(part) => match d.store.lock().unwrap().port_part(tpdu, p, part, now()) {
+        Some(part) => match store.port_part(tpdu, p, part, now) {
             Ok(Some(data)) => {
                 joined = data;
                 &joined
@@ -2124,21 +2140,13 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
         Ok(None) => return log("MMS push other than a notice: not read"),
         Err(e) => return log(format!("MMS notice: {e}")),
     };
-    let now = now();
     let expires = match n.expiry {
         Some(Expiry::At(t)) => t,
         Some(Expiry::After(s)) => now.saturating_add(s.min(i64::MAX as u64) as i64),
         None => now + MMS_EXPIRY,
     };
     let sender = n.from.as_deref().unwrap_or(&p.sender);
-    let kept = d.store.lock().unwrap().mms_notice(
-        &n.transaction_id,
-        &n.location,
-        sender,
-        n.size,
-        now,
-        expires,
-    );
+    let kept = store.mms_notice(&n.transaction_id, &n.location, sender, n.size, now, expires);
     match kept {
         Ok(true) => log(format!(
             "MMS notice: {} octets to fetch",

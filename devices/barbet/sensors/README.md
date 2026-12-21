@@ -28,6 +28,11 @@ data they need:
   top of the kernel's `soc_id` and `revision`.
 - `steinerd/top` says which sensor-core axis points at the screen's top edge:
   barbet's LSM6DSR sits with `-x` up in portrait.
+- `steinerd/mag-top` says `+y`: the core passes the MMC56x3 magnetometer on
+  in the screen's own axes, not the LSM6DSR's. Measured flat with the top
+  edge to north: less the fitted bias the field reads (-10, 44) µT in x
+  and y, so +y is north; taken in `-x` the heading came out 90 degrees
+  short.
 
 ## Verification
 
@@ -50,5 +55,9 @@ physical sensors.
 - The sensor core offers no rotation vector: this sensor firmware has no
   fusion (stock Android fused the rotation vector in its own sensor HAL).
   steinerd fuses the compass itself from the accelerometer, gyroscope and
-  the `mag_cal`-corrected magnetometer; verified against the raw field's
-  geometry to within a degree, holding ±0.6 degrees at rest.
+  magnetometer; verified against the raw field's geometry to within a
+  degree, holding ±0.6 degrees at rest.
+- `mag_cal` sends one event, bias 0 and accuracy 0, and never learns, so
+  steinerd fits the magnetometer's hard-iron bias itself. On this phone it
+  sits near (-33, -17, 35) µT in a 60 µT field; HeadingAccuracy stays 0
+  until the phone has been turned every way for half a minute.

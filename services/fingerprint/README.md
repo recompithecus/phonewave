@@ -10,6 +10,7 @@ each sensor family and the contact children.
 |---|---|---|---|
 | [`uff`](uff) | OPLUS UFF with a Goodix G7s optical sensor | `uff_gx` | `aston` |
 | [`goodix`](goodix) | Goodix GUM5228 ultrasonic | `goodixfp64` | `nx809j` |
+| [`goodix`](goodix) (`goodix-sz-ops.c`) | Goodix G3s optical (Motorola's "SZ" app) | `goodixfp64` | `rtwo` |
 | [`jiiov`](jiiov) | JIIOV JV0307 optical | `ancapp64` | `roadstr` |
 | [`g6`](g6) | Goodix G6 optical, in Trusty | `g6.app` | `oriole` |
 | [`fpc`](fpc) | FPC1542 side capacitive, in Beanpod iSEE TEE | `7778c03f...ta` | `pissarro` |
@@ -26,7 +27,7 @@ calibration import and fprintd's drop-in.
 - **Helper** (`uff/helper/`): reads the phone's `fingerprint/sensor.conf`,
   runs the worker it names and the contact child, and checks every message
   between them and the driver.
-- **Worker** (`uff-worker`, `goodix-worker`, `jiiov-worker`, `g6-worker`):
+- **Worker** (`uff-worker`, `goodix-worker`, `goodix-sz-worker`, `jiiov-worker`, `g6-worker`):
   loads the vendor's signed trusted app unchanged through qcomtee and serves
   its file callbacks, or, for Trusty, opens the app that `trusty-apploader`
   loaded at boot. Calibration stays read-only. Where a resident session of the
@@ -53,11 +54,12 @@ phones (`Documentation/ABI/testing/dev-fp-illumination`).
 
 ## PIN and secure storage
 
-A Goodix phone also keeps the lock PIN in the TEE's Gatekeeper, and its
-trusted apps keep protected files. The package ships the units
-(`goodix/system/`); a phone whose sensor needs them turns them on with
-`gatekeeper=goodix` and `secure-storage=goodix` in its tail's `phone.conf`,
-and fprintd then requires the storage (`tail-units`).
+A Qualcomm phone keeps the lock PIN in the Gatekeeper of the TEE's
+keymaster64, and its trusted apps keep protected files. The package ships
+the units (`goodix/system/`, named after the first phone that had them); a
+phone turns them on with `gatekeeper=goodix` and `secure-storage=goodix` in
+its tail's `phone.conf`, and fprintd then requires the storage
+(`tail-units`). The 12R (Goodix) and the Edge 70 (JIIOV) do.
 
 - `goodix-secure-storage` serves the trusted apps' protected files and RPMB
   callbacks. It keeps the files where stock does, under `data/` of `persist`,
@@ -66,6 +68,11 @@ and fprintd then requires the storage (`tail-units`).
   and commits the trusted apps'
   authenticated RPMB writes: the Gatekeeper PIN needs both. Factory
   calibration stays read-only, and nothing here programs an RPMB key.
+  It owns QTEE's GPFS listener (0x7000) while it runs, so it also serves
+  the sensors' own paths there: uff's `/denial-fingerprint/uff/` and
+  JIIOV's calibration and template chunks, from the folders their workers
+  use. Those workers then register only their other listeners
+  (`goodix/shared-gpfs.h`).
 - `goodix-gatekeeper.socket` at `/run/gatekeeper/worker.sock`, one
   `goodix-gatekeeper-worker` per connection. Denial uses the native PIN
   wherever this socket exists. Its record keeps the opaque handle and SID,

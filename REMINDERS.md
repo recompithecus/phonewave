@@ -3,6 +3,24 @@
 Open work, kept until it is done. A reminder says where it was seen; it is
 not part of any device's configuration.
 
+- **Publish the RedMagic's TrustZone disk key.** Encrypted on the RedMagic
+  11 Pro on 2026-12-21 with the OneKeyMint backend (bb2d08e, d6dfb3c, not
+  pushed). Push Phonewave so `phone-packages.yml` publishes
+  `phonewave-keymint` with it; then build, test and publish a new phone
+  image (`image/build --droidloom --published`, `image/publish`), since
+  `denial-mobile-2026.12.20` carries the old package and a fresh RedMagic
+  install would offer only the PIN-alone seal. No new boot image: the
+  published boot-578 tail already says `keymint=qcom`.
+  The Pad 4's published boot-579 says `keymint=qcom` too (2026-12-21), so
+  the same push gives Pad 4 owners the TrustZone disk key; until then their
+  tablet has the hardware Gatekeeper without the OneKeyMint disk socket.
+- **A cable plugged in during s2idle gives no USB connection.** Seen on
+  2026-12-21 on the Tab Pro (tb373fu): plugged in while asleep, the
+  computer saw no USB device at all, not even after waking and unlocking
+  it; the user thinks other phones do the same. Check whether the gadget
+  comes back on wake on each phone (the device controller's resume and
+  its VBUS or Type-C attach event while suspended), and fix it in the
+  kernel or in the USB gadget service, for every phone.
 - **Iris suspend crash on the RedMagic 11 Pro.** On 2026-11-30, devices-415,
   about 20 s after the video wallpaper stopped decoding, the runtime-PM
   worker's `iris_pm_suspend` → `iris_hfi_pm_suspend` →

@@ -88,7 +88,8 @@ bytes); `android-v2` refuses an image that does not fit.
 The tail turns on dmail, whose `modem-setup` starts `rmtfs` and
 `tqftpserv` and then the modem, which boots the WLAN firmware: without it
 there is no `wlan0`. `dmail/device.toml` names the IPA v4.7's data
-endpoints (AP_MODEM_RX 16, AP_MODEM_TX 2).
+endpoints: DPM's `rx` is the pipe the modem receives on, the AP's
+AP_MODEM_TX (2), and `tx` the AP's AP_MODEM_RX (16).
 
 The ADSP stays offline at boot because the kernel's `qcom,sm7250-adsp-pas`
 resource sets `.auto_boot = false` (`drivers/remoteproc/qcom_q6v5_pas.c`),
@@ -111,10 +112,10 @@ QUIN_TDM_RX_0 Audio Mixer MultiMedia2  on   # playback, hw:0,1
 MultiMedia1 Mixer PRIMARY_TDM_TX_0     on   # capture, hw:0,0
 ASI1 Sel                               Left
 Amp Gain Volume                        16
-Digital Volume Control                 90
+Digital Volume Control                 104
 Stereo1 DMIC Mux                       DMIC1
 Sto1 ADC MIXL DMIC Switch              on
-ADC1 Capture Volume                    23
+ADC1 Capture Volume                    63
 ```
 
 It is a UCM profile, `services/audio/ucm/ucm2/Qualcomm/sm7250/barbet`,
@@ -158,11 +159,30 @@ deep sleep, so the device tree sets `qcom,no-deep-sleep`
 (denialwm/linux-perpetua#110). With deep sleep on, it stops answering
 after two seconds of idle and the next command crashes it.
 
+## Clock
+
+The PM8150's RTC keeps counting while the phone is off, but from a base of
+its own (it read 1971 in December 2026), and the device tree grants no
+`allow-set-time`, so Linux cannot set it. The tail turns on rtc-offset
+(services/clock/rtc-offset), which keeps the difference in
+`/var/lib/rtc-offset` and puts the clock right at boot, before NTP answers.
+
+## USB power
+
+The DWC3 controller, its Qualcomm glue and the HS PHY forbid runtime PM, so
+with no cable attached they stayed powered, and the PHY kept the RPMh XO clock
+on through suspend. The tail's `phone.conf` names all three in
+`runtime-pm-auto=`. It needs the kernel's Type-C port (linux-perpetua #201),
+which tells the controller the cable is gone, and the glue's resume fix
+(#203), without which USB does not come back after a suspend.
+
 ## Notes
 
 - The battery gauge is voltage-derived: the percentage is an estimate, not a
   coulomb count.
 - The kernel suspends (s2idle) and wakes on the RTC. Nothing suspends the
   phone on its own yet; the idle policy belongs to Denial.
-- Microphone capture is mono and still partial: the RT5514P DSP loads and
-  streams, but the samples carry a DC offset.
+- Microphone capture is mono, 32 kHz. The DC offset of the bring-up went with
+  the PRI TDM data delay (linux-perpetua, `qcom,tdm-data-delay = <2>`). At
+  0 dB the mics were quiet (noise floor -88 dBFS), so the UCM sets ADC1 to
+  +24 dB (phonewave#73).

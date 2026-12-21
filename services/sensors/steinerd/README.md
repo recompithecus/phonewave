@@ -30,6 +30,12 @@ sensor hub and nothing more.
   orientation and heading into the screen's frame with it; `steinerctl raw`
   shows the core's own. To find it, stand the phone upright and read
   `steinerctl raw accel 25`: the axis near +9.8 is the one.
+- Where the core passes the magnetometer on in other axes than the
+  accelerometer's, `steinerd/mag-top` names the magnetometer's top axis the
+  same way (`top`'s without the file). To find it, lay the phone flat with
+  its top edge to magnetic north: in `steinerctl raw mag 25`, less the bias
+  steinerd logs, whichever of x and y reads the larger size is the axis,
+  with the sign it reads (x at -40 µT is `-x`).
 
 `steinerctl list` shows what the core offers. If it lists only platform
 sensors (`steinerctl list registry timer` answers, `accel` says none), the
@@ -124,7 +130,10 @@ changes with `PropertiesChanged`.
 
 Orientation comes from the accelerometer at its lowest rate. Lying flat keeps
 the last orientation; a new one must hold for 300 ms, and near a diagonal the
-current one wins by 15 degrees.
+current one wins by 15 degrees. A claim that starts the orientation returns
+once the sensor's first reading is published, as iio-sensor-proxy's does, at
+most 250 ms later: that reading counts at once, since the device may be held
+any way after a while with the sensor off.
 
 Each sensor runs at the lowest rate it offers, but the core streams a
 physical sensor at its fastest client's rate, 100 Hz or more while the
@@ -140,8 +149,12 @@ magnets put hundreds of µT on it. Its accuracy rises once the phone has been
 turned about in a figure 8. Where the core has no `rotv` (the Pixel 5a's
 SM7250, whose sensor firmware never fused, and whose stock Android fused in
 its own sensor HAL instead), steinerd fuses the same three sensors itself, a
-Mahony filter that trusts the magnetometer only as far as its `mag_cal`
-accuracy and refuses readings the phone's radios have shoved aside.
+Mahony filter that trusts the magnetometer only as far as its calibration
+and refuses readings the phone's radios have shoved aside. Where `mag_cal`
+never learns the bias either (the Pixel 5a's sends one empty event), steinerd
+fits it: half a minute of turning the phone every way gives a sphere whose
+centre is the bias, and the bias is kept in `/var/lib/steinerd/mag-bias` for
+the next start.
 
 Never start an on-change sensor (`steinerctl list` says which) at a rate:
 the core takes it as a fatal error and the ADSP restarts, which took the
