@@ -3,7 +3,6 @@
 //! the same interface as introspection XML.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -74,7 +73,7 @@ pub fn lock(shared: &SharedRef) -> MutexGuard<'_, Shared> {
 pub struct Speech {
     pub shared: SharedRef,
     pub pool: Arc<Mutex<Pool>>,
-    pub config_path: PathBuf,
+    pub engines: config::Source,
     pub events: async_channel::Sender<(u32, Out)>,
 }
 
@@ -114,7 +113,7 @@ impl Speech {
         options: HashMap<String, OwnedValue>,
     ) -> Result<u32, SpeechError> {
         let options = parse_options(&options)?;
-        let list = config::load(&self.config_path).map_err(SpeechError::Config)?;
+        let list = self.engines.engines().map_err(SpeechError::Config)?;
         let (control_tx, control_rx) = std::sync::mpsc::channel();
         let id = {
             let mut s = lock(&self.shared);

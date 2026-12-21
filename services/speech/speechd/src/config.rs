@@ -99,6 +99,29 @@ struct RawEntry {
 
 pub const DEFAULT_REMOTE_TIMEOUT_MS: u64 = 8000;
 
+/// Where the speech engine list comes from: the one seam to change when
+/// the list moves (to the shared AI provider registry, ~/ai-providers-alignment.md).
+/// The rest of speechd only calls `Source::engines`.
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// speechd's own `engines.toml`; a missing file gives `default_list`.
+    EnginesToml(PathBuf),
+}
+
+impl Source {
+    /// The source speechd uses when nothing else is configured.
+    pub fn from_env() -> Self {
+        Self::EnginesToml(default_path())
+    }
+
+    /// The engine stack in fallback order, read fresh at every Start.
+    pub fn engines(&self) -> Result<Vec<EngineEntry>, String> {
+        match self {
+            Self::EnginesToml(path) => load(path),
+        }
+    }
+}
+
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

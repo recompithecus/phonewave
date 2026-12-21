@@ -37,7 +37,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let speech = Speech {
         shared: Arc::clone(&shared),
         pool: Arc::new(Mutex::new(Pool::new(Paths::from_env()))),
-        config_path: config::default_path(),
+        engines: config::Source::from_env(),
         events: tx,
     };
     let connection = Builder::session()?
