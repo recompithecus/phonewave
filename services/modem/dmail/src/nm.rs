@@ -3,10 +3,27 @@
 //! learn the link is metered. See DESIGN.md, Mobile data.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use zbus::zvariant::Value;
+use async_io::Timer;
+use zbus::Connection;
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 use crate::data;
+
+const NAME: &str = "org.freedesktop.NetworkManager";
+const PATH: &str = "/org/freedesktop/NetworkManager";
+const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
+const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+/// NM_SETTINGS_ADD_CONNECTION2_FLAG_IN_MEMORY and
+/// NM_SETTINGS_UPDATE2_FLAG_IN_MEMORY: the profile lives in /run, never in
+/// /etc. A plain Update writes it to disk.
+const IN_MEMORY: u32 = 0x2;
+/// How long NetworkManager may take to make a device of a new link.
+const DEVICE_WAIT: Duration = Duration::from_secs(5);
+const DEVICE_POLL: Duration = Duration::from_millis(100);
 
 /// One profile as NetworkManager takes it over D-Bus: settings by name,
 /// each a map of keys to values (`a{sa{sv}}`).
@@ -105,6 +122,147 @@ fn family(
 
 fn disabled() -> HashMap<&'static str, Value<'static>> {
     HashMap::from([("method", Value::from("disabled"))])
+}
+
+/// NetworkManager is on the bus.
+pub async fn running(bus: &Connection) -> bool {
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &NAME,
+        )
+        .await;
+    reply.is_ok_and(|m| m.body().deserialize::<bool>().unwrap_or(false))
+}
+
+/// Hands `link` to NetworkManager: writes `profile` in memory, waits for
+/// the link's device and activates the profile on it. Fails when
+/// NetworkManager does not manage the link (no `cell*` drop-in).
+pub async fn hand_over(bus: &Connection, link: &str, profile: &Settings) -> Result<(), String> {
+    let connection = write(bus, profile).await?;
+    let device = managed_device(bus, link).await?;
+    let root = ObjectPath::from_static_str_unchecked("/");
+    bus.call_method(
+        Some(NAME),
+        PATH,
+        Some(NAME),
+        "ActivateConnection",
+        &(&connection, &device, &root),
+    )
+    .await
+    .map_err(|e| format!("activating the profile: {e}"))?;
+    Ok(())
+}
+
+/// Removes the profile, if there is one: NetworkManager takes the link's
+/// addresses, routes and DNS down with it.
+pub async fn take_back(bus: &Connection) -> Result<(), String> {
+    let Some(connection) = find(bus).await else {
+        return Ok(());
+    };
+    bus.call_method(Some(NAME), &connection, Some(CONNECTION), "Delete", &())
+        .await
+        .map(drop)
+        .map_err(|e| format!("removing the profile: {e}"))
+}
+
+/// The profile's path, if NetworkManager has it.
+async fn find(bus: &Connection) -> Option<OwnedObjectPath> {
+    let reply = bus
+        .call_method(
+            Some(NAME),
+            SETTINGS_PATH,
+            Some(SETTINGS),
+            "GetConnectionByUuid",
+            &UUID,
+        )
+        .await
+        .ok()?;
+    reply.body().deserialize().ok()
+}
+
+/// Updates the profile in memory, or adds it; returns its path.
+async fn write(bus: &Connection, profile: &Settings) -> Result<OwnedObjectPath, String> {
+    let none: HashMap<&str, Value> = HashMap::new();
+    if let Some(connection) = find(bus).await {
+        bus.call_method(
+            Some(NAME),
+            &connection,
+            Some(CONNECTION),
+            "Update2",
+            &(profile, IN_MEMORY, &none),
+        )
+        .await
+        .map_err(|e| format!("updating the profile: {e}"))?;
+        return Ok(connection);
+    }
+    let reply = bus
+        .call_method(
+            Some(NAME),
+            SETTINGS_PATH,
+            Some(SETTINGS),
+            "AddConnection2",
+            &(profile, IN_MEMORY, &none),
+        )
+        .await
+        .map_err(|e| format!("adding the profile: {e}"))?;
+    let (path, _): (OwnedObjectPath, HashMap<String, OwnedValue>) = reply
+        .body()
+        .deserialize()
+        .map_err(|e| format!("adding the profile: {e}"))?;
+    Ok(path)
+}
+
+/// The link's device once NetworkManager has made it and manages it.
+async fn managed_device(bus: &Connection, link: &str) -> Result<OwnedObjectPath, String> {
+    let until = Instant::now() + DEVICE_WAIT;
+    let mut seen = false;
+    loop {
+        if let Some(device) = device(bus, link).await {
+            seen = true;
+            if managed(bus, &device).await {
+                return Ok(device);
+            }
+        }
+        if Instant::now() >= until {
+            return Err(if seen {
+                format!("NetworkManager does not manage {link}")
+            } else {
+                format!("NetworkManager has no device for {link}")
+            });
+        }
+        Timer::after(DEVICE_POLL).await;
+    }
+}
+
+async fn device(bus: &Connection, link: &str) -> Option<OwnedObjectPath> {
+    let reply = bus
+        .call_method(Some(NAME), PATH, Some(NAME), "GetDeviceByIpIface", &link)
+        .await
+        .ok()?;
+    reply.body().deserialize().ok()
+}
+
+async fn managed(bus: &Connection, device: &ObjectPath<'_>) -> bool {
+    let reply = bus
+        .call_method(
+            Some(NAME),
+            device,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(DEVICE, "Managed"),
+        )
+        .await;
+    reply.is_ok_and(|m| {
+        m.body()
+            .deserialize::<OwnedValue>()
+            .ok()
+            .and_then(|v| bool::try_from(v).ok())
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(test)]
