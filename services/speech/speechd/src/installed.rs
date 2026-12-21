@@ -84,6 +84,18 @@ fn read(folder: &Path) -> Result<Installed, String> {
                 model_dir: Some(folder.to_owned()),
             }
         }
+        "vosk" => {
+            if !folder.join("conf").is_dir() {
+                return Err(format!("{} has no conf/", folder.display()));
+            }
+            if m.languages.is_empty() {
+                return Err("vosk needs languages".into());
+            }
+            EngineSpec::Vosk {
+                model_dir: folder.to_owned(),
+                languages: m.languages,
+            }
+        }
         other => return Err(format!("unknown engine {other:?}")),
     };
     Ok(Installed {

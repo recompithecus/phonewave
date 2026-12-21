@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use speechd::engine::{Engine, SAMPLE_RATE, Update};
 use speechd::moonshine::{Moonshine, Size};
 use speechd::pool::Paths;
+use speechd::vosk::Vosk;
 use speechd::whisper::Whisper;
 
 struct Args {
@@ -117,6 +118,10 @@ fn engine(args: &Args, paths: &Paths) -> Box<dyn Engine> {
             w.partials = args.partials;
             Box::new(w)
         }
+        "vosk" => {
+            let dir = args.model.clone().unwrap_or_default();
+            Box::new(Vosk::new("vosk".into(), paths.vosk.clone(), dir))
+        }
         _ => {
             let dir = args
                 .model
@@ -217,6 +222,13 @@ fn report(
     let label = match args.engine.as_str() {
         "whisper" => format!(
             "whisper:{}",
+            args.model
+                .as_ref()
+                .and_then(|m| m.file_name())
+                .map_or("?".into(), |n| n.to_string_lossy().into_owned())
+        ),
+        "vosk" => format!(
+            "vosk:{}",
             args.model
                 .as_ref()
                 .and_then(|m| m.file_name())

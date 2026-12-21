@@ -72,6 +72,11 @@ pub enum EngineSpec {
         model_path: PathBuf,
         languages: Vec<String>,
     },
+    /// A Vosk model folder, for the languages it was trained on.
+    Vosk {
+        model_dir: PathBuf,
+        languages: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -213,9 +218,17 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
                 languages: raw.languages.unwrap_or_default(),
             }
         }
+        "vosk" => {
+            let model_dir = raw.model_dir.ok_or_else(|| at("vosk needs model_dir"))?;
+            let languages = raw.languages.ok_or_else(|| at("vosk needs languages"))?;
+            EngineSpec::Vosk {
+                model_dir,
+                languages,
+            }
+        }
         other => {
             return Err(at(&format!(
-                "unknown type {other:?} (moonshine, remote, whisper)"
+                "unknown type {other:?} (moonshine, remote, whisper, vosk)"
             )));
         }
     };
@@ -229,6 +242,7 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
                 .trim_start_matches("ggml-")
                 .to_owned())
         ),
+        EngineSpec::Vosk { languages, .. } => format!("vosk-{}", languages.join("-")),
     });
     Ok(EngineEntry { name, spec })
 }

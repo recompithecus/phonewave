@@ -13,6 +13,7 @@ pub fn languages(spec: &EngineSpec) -> Vec<String> {
         EngineSpec::Moonshine { .. } | EngineSpec::Remote { .. } => vec!["en".into()],
         EngineSpec::Whisper { languages, .. } if !languages.is_empty() => languages.clone(),
         EngineSpec::Whisper { .. } => whisper::LANGUAGES.iter().map(|l| (*l).to_owned()).collect(),
+        EngineSpec::Vosk { languages, .. } => languages.clone(),
     }
 }
 

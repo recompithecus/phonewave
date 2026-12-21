@@ -71,8 +71,36 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                 state: "ready",
                 progress: None,
             }),
+            EngineSpec::Vosk { model_dir, .. } => {
+                model_dir.join("conf").is_dir().then(|| ModelInfo {
+                    id: entry.name.clone(),
+                    name: installed
+                        .iter()
+                        .find(|m| m.id == entry.name)
+                        .map_or_else(|| format!("Vosk {}", entry.name), |m| m.name.clone()),
+                    languages: languages(&entry.spec),
+                    size: tree_size(model_dir),
+                    on_device: true,
+                    state: "ready",
+                    progress: None,
+                })
+            }
         })
         .collect()
+}
+
+/// Bytes under a folder, all levels.
+fn tree_size(dir: &std::path::Path) -> Option<u64> {
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let meta = entry.metadata().ok()?;
+        total += if meta.is_dir() {
+            tree_size(&entry.path())?
+        } else {
+            meta.len()
+        };
+    }
+    Some(total)
 }
 
 /// Adds every catalogue model not already listed: `available`, or its
@@ -132,6 +160,7 @@ mod tests {
             library: "/x.so".into(),
             models: dir.clone(),
             whisper: "/w.so".into(),
+            vosk: "/v.so".into(),
             data: "/d".into(),
         };
         let list = config::parse(

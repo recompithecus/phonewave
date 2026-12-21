@@ -9,6 +9,8 @@ pub struct File {
     pub url: &'static str,
     pub sha256: &'static str,
     pub size: u64,
+    /// A zip to unpack into the model folder, dropping this top folder.
+    pub unpack: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -52,6 +54,7 @@ macro_rules! whisper {
                 url: concat!(HF_LITERAL!(), "/", $file),
                 sha256: $sha,
                 size: $size,
+                unpack: None,
             }],
         }
     };
@@ -67,6 +70,27 @@ macro_rules! moonshine_file {
             ),
             sha256: $sha,
             size: $size,
+            unpack: None,
+        }
+    };
+}
+
+macro_rules! vosk {
+    ($id:literal, $name:literal, $lang:literal, $dir:literal, $sha:literal, $size:literal) => {
+        Model {
+            id: $id,
+            name: $name,
+            engine: "vosk",
+            languages: &[$lang],
+            size_class: None,
+            main_file: None,
+            files: &[File {
+                name: concat!($dir, ".zip"),
+                url: concat!("https://alphacephei.com/vosk/models/", $dir, ".zip"),
+                sha256: $sha,
+                size: $size,
+                unpack: Some($dir),
+            }],
         }
     };
 }
@@ -151,6 +175,86 @@ pub const CATALOGUE: &[Model] = &[
         487601967,
         &[]
     ),
+    vosk!(
+        "vosk-en",
+        "Vosk Small English (US)",
+        "en",
+        "vosk-model-small-en-us-0.15",
+        "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498",
+        41205931
+    ),
+    vosk!(
+        "vosk-de",
+        "Vosk Small German",
+        "de",
+        "vosk-model-small-de-0.15",
+        "b7e53c90b1f0a38456f4cd62b366ecd58803cd97cd42b06438e2c131713d5e43",
+        46499967
+    ),
+    vosk!(
+        "vosk-fr",
+        "Vosk Small French",
+        "fr",
+        "vosk-model-small-fr-0.22",
+        "cabf6180e177eb9b3a9a9d43a437bd5e549f3a7d09525e5d69a3fed787be12ad",
+        42233323
+    ),
+    vosk!(
+        "vosk-es",
+        "Vosk Small Spanish",
+        "es",
+        "vosk-model-small-es-0.42",
+        "09b239888f633ef2f0b4e09736e3d9936acfd810bc65d53fad45261762c6511f",
+        39817833
+    ),
+    vosk!(
+        "vosk-it",
+        "Vosk Small Italian",
+        "it",
+        "vosk-model-small-it-0.22",
+        "9ec65e75861d1c6c2e457cccd932705340dcdf233f5b239f00733b4de0bf3267",
+        49665141
+    ),
+    vosk!(
+        "vosk-ru",
+        "Vosk Small Russian",
+        "ru",
+        "vosk-model-small-ru-0.22",
+        "961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4",
+        46236750
+    ),
+    vosk!(
+        "vosk-pt",
+        "Vosk Small Portuguese",
+        "pt",
+        "vosk-model-small-pt-0.3",
+        "6e1ce909032e1afa7a88e68a3d628ecafff302bdf195befab308826c395e93b7",
+        32453112
+    ),
+    vosk!(
+        "vosk-nl",
+        "Vosk Small Dutch",
+        "nl",
+        "vosk-model-small-nl-0.22",
+        "039811c3b829de64e4f123a9f684a53784005b212a346ac0b899dc7efce2ed0a",
+        40441176
+    ),
+    vosk!(
+        "vosk-zh",
+        "Vosk Small Chinese",
+        "zh",
+        "vosk-model-small-cn-0.22",
+        "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba",
+        43898754
+    ),
+    vosk!(
+        "vosk-ja",
+        "Vosk Small Japanese",
+        "ja",
+        "vosk-model-small-ja-0.22",
+        "efa092d280153a77615e9e0c7d7283e93e600de3d19d3bec686c57ef19d52eac",
+        49704573
+    ),
 ];
 
 pub fn find(id: &str) -> Option<&'static Model> {
@@ -186,6 +290,9 @@ mod tests {
             match m.engine {
                 "whisper" => assert!(m.main_file.is_some()),
                 "moonshine" => assert!(m.size_class.is_some()),
+                "vosk" => {
+                    assert!(m.files.iter().all(|f| f.unpack.is_some()) && !m.languages.is_empty())
+                }
                 other => panic!("unknown engine {other}"),
             }
         }

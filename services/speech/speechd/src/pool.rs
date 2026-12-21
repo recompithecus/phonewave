@@ -12,6 +12,7 @@ use crate::installed;
 use crate::keys::KeyResolver;
 use crate::moonshine::{Moonshine, Size};
 use crate::remote::Remote;
+use crate::vosk::Vosk;
 use crate::whisper::Whisper;
 
 /// Where the on-device runtimes and models are. The Nix package sets the
@@ -24,6 +25,8 @@ pub struct Paths {
     pub models: PathBuf,
     /// speechd's whisper.cpp shim, `libspeechd-whisper.so`.
     pub whisper: PathBuf,
+    /// `libvosk.so`.
+    pub vosk: PathBuf,
     /// Models the user installed (`installed.rs`).
     pub data: PathBuf,
 }
@@ -52,6 +55,11 @@ impl Paths {
                 "SPEECHD_WHISPER_LIB",
                 option_env!("SPEECHD_WHISPER_LIB"),
                 "/usr/lib/speechd/libspeechd-whisper.so",
+            ),
+            vosk: setting(
+                "SPEECHD_VOSK_LIB",
+                option_env!("SPEECHD_VOSK_LIB"),
+                "libvosk.so",
             ),
             data: installed::default_dir(),
         }
@@ -107,6 +115,11 @@ impl Pool {
                 self.paths.whisper.clone(),
                 model_path.clone(),
             )),
+            EngineSpec::Vosk { model_dir, .. } => Box::new(Vosk::new(
+                entry.name.clone(),
+                self.paths.vosk.clone(),
+                model_dir.clone(),
+            )),
         }
     }
 
@@ -145,6 +158,7 @@ mod tests {
             library: "/x.so".into(),
             models: "/m".into(),
             whisper: "/w.so".into(),
+            vosk: "/v.so".into(),
             data: "/d".into(),
         }
     }

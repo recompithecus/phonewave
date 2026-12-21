@@ -19,6 +19,7 @@ pub mod remote;
 pub mod session;
 pub mod stack;
 pub mod start_options;
+pub mod vosk;
 pub mod wav;
 pub mod whisper;
 

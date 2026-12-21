@@ -69,6 +69,7 @@ fn model(id: &'static str, base: &str, sha256: &'static str, size: u64) -> &'sta
         url: leak(format!("{base}/ggml-test.bin")),
         sha256,
         size,
+        unpack: None,
     }]));
     Box::leak(Box::new(Model {
         id,
@@ -190,5 +191,80 @@ fn manifests_round_trip_through_installed() {
         &found[0].entry.spec,
         crate::config::EngineSpec::Moonshine { size: crate::moonshine::Size::Small, model_dir: Some(d) } if *d == folder
     ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A zip with `entries` (path, bytes), stored without compression.
+fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (path, bytes) in entries {
+        zip.start_file(*path, opts).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn a_zip_unpacks_without_its_top_folder_and_refuses_strays() {
+    let dir = tempdir("zip");
+    let good = dir.join("good.zip");
+    std::fs::write(
+        &good,
+        zip_of(&[
+            ("vosk-x/conf/model.conf", b"c"),
+            ("vosk-x/am/final.mdl", b"m"),
+        ]),
+    )
+    .unwrap();
+    let into = dir.join("model");
+    std::fs::create_dir_all(&into).unwrap();
+    unzip(&good, "vosk-x", &into).unwrap();
+    assert_eq!(std::fs::read(into.join("conf/model.conf")).unwrap(), b"c");
+    assert!(into.join("am/final.mdl").is_file());
+
+    let stray = dir.join("stray.zip");
+    std::fs::write(&stray, zip_of(&[("other/readme", b"r")])).unwrap();
+    assert!(unzip(&stray, "vosk-x", &into).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_vosk_download_unpacks_and_installs() {
+    let body = zip_of(&[
+        ("vosk-model-t/conf/model.conf", b"c"),
+        ("vosk-model-t/am/final.mdl", b"m"),
+    ]);
+    let base = serve(vec![("/vosk-model-t.zip", body.clone())]);
+    let dir = tempdir("voskdl");
+    let files: &'static [File] = Box::leak(Box::new([File {
+        name: "vosk-model-t.zip",
+        url: leak(format!("{base}/vosk-model-t.zip")),
+        sha256: sha(&body),
+        size: body.len() as u64,
+        unpack: Some("vosk-model-t"),
+    }]));
+    let m: &'static Model = Box::leak(Box::new(Model {
+        id: "vosk-t",
+        name: "Vosk T",
+        engine: "vosk",
+        languages: &["de"],
+        size_class: None,
+        main_file: None,
+        files,
+    }));
+    fetch(&dir, m, &mut |_| {}).unwrap();
+    assert!(
+        !dir.join("vosk-t/vosk-model-t.zip").exists(),
+        "the zip is removed"
+    );
+    let found = installed::scan(&dir);
+    assert_eq!(found.len(), 1);
+    assert!(
+        matches!(&found[0].entry.spec, crate::config::EngineSpec::Vosk { languages, .. } if languages == &["de"])
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

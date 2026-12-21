@@ -95,6 +95,37 @@ fn fetch_file(
     Ok(())
 }
 
+/// Unpacks `archive` into `into`, dropping the `top` folder every entry
+/// sits in. Entries outside `top`, or that climb out with `..`, are refused.
+pub fn unzip(archive: &Path, top: &str, into: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", archive.display()))?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry
+            .enclosed_name()
+            .ok_or_else(|| format!("unsafe path {:?}", entry.name()))?;
+        let Ok(rest) = name.strip_prefix(top) else {
+            return Err(format!("{} is outside {top}/", name.display()));
+        };
+        if rest.as_os_str().is_empty() {
+            continue;
+        }
+        let out = into.join(rest);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut dest =
+            std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        std::io::copy(&mut entry, &mut dest).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Fetches `model` into `dir/<id>`. `progress` gets the fraction done.
 pub fn fetch(dir: &Path, model: &Model, progress: &mut dyn FnMut(f64)) -> Result<PathBuf, String> {
     let staging = dir.join(".partial").join(model.id);
@@ -114,6 +145,11 @@ pub fn fetch(dir: &Path, model: &Model, progress: &mut dyn FnMut(f64)) -> Result
             fetch_file(&agent, file, &staging, &mut done, &mut |d| {
                 progress(d as f64 / total)
             })?;
+            if let Some(top) = file.unpack {
+                let archive = staging.join(file.name);
+                unzip(&archive, top, &staging)?;
+                std::fs::remove_file(&archive).map_err(|e| e.to_string())?;
+            }
         }
         std::fs::write(staging.join(MANIFEST), manifest(model)).map_err(|e| e.to_string())?;
         let target = dir.join(model.id);
