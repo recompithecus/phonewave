@@ -75,6 +75,13 @@ char *sw_transcribe(void *ctx, const float *pcm, int n, const char *lang, int n_
     p.print_realtime = false;
     p.print_timestamps = false;
     p.suppress_blank = true;
+    /* Whisper pads every input to a 30 s window (1500 encoder positions,
+     * one per 320 samples). A phrase of a few seconds needs only its own
+     * length: encode that, plus a margin, rounded up to 64. On asama this
+     * makes a short phrase several times cheaper. */
+    int actx = (n + 319) / 320 + 64;
+    actx = (actx + 63) / 64 * 64;
+    p.audio_ctx = actx < 1500 ? actx : 0;
     if (whisper_full(wctx, p, pcm, n) != 0) return NULL;
 
     int segments = whisper_full_n_segments(wctx);
