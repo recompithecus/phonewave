@@ -21,6 +21,11 @@ const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 /// NM_SETTINGS_UPDATE2_FLAG_IN_MEMORY: the profile lives in /run, never in
 /// /etc. A plain Update writes it to disk.
 const IN_MEMORY: u32 = 0x2;
+/// The same calls' BLOCK_AUTOCONNECT: NetworkManager waits for dmail's activation,
+/// which follows the device check, instead of starting one of its own that
+/// dmail's would interrupt. The block is lost on a NetworkManager restart,
+/// so the profile then comes up by itself.
+const BLOCK_AUTOCONNECT: u32 = 0x20;
 /// How long NetworkManager may take to make a device of a new link.
 const DEVICE_WAIT: Duration = Duration::from_secs(5);
 const DEVICE_POLL: Duration = Duration::from_millis(100);
@@ -219,7 +224,7 @@ async fn write(bus: &Connection, profile: &Settings) -> Result<OwnedObjectPath, 
             &connection,
             Some(CONNECTION),
             "Update2",
-            &(profile, IN_MEMORY, &none),
+            &(profile, IN_MEMORY | BLOCK_AUTOCONNECT, &none),
         )
         .await
         .map_err(|e| format!("updating the profile: {e}"))?;
@@ -231,7 +236,7 @@ async fn write(bus: &Connection, profile: &Settings) -> Result<OwnedObjectPath, 
             SETTINGS_PATH,
             Some(SETTINGS),
             "AddConnection2",
-            &(profile, IN_MEMORY, &none),
+            &(profile, IN_MEMORY | BLOCK_AUTOCONNECT, &none),
         )
         .await
         .map_err(|e| format!("adding the profile: {e}"))?;
