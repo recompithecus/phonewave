@@ -1,0 +1,217 @@
+//! NetworkManager sets the data link up when it runs: dmail hands it the
+//! session's addresses, routes and DNS in an in-memory profile, so apps
+//! learn the link is metered. See DESIGN.md, Mobile data.
+
+use std::collections::HashMap;
+
+use zbus::zvariant::Value;
+
+use crate::data;
+
+/// One profile as NetworkManager takes it over D-Bus: settings by name,
+/// each a map of keys to values (`a{sa{sv}}`).
+pub type Settings = HashMap<&'static str, HashMap<&'static str, Value<'static>>>;
+
+/// The profile's fixed UUID: one data session, one profile.
+pub const UUID: &str = "8f132f46-a0f4-49d7-9c3c-0af365210ff4";
+/// Wi-Fi's default route is 600: Wi-Fi wins while it is up.
+pub const ROUTE_METRIC: i64 = 10000;
+/// Above Wi-Fi's (100 by default): resolved sends lookups to the carrier only
+/// while Wi-Fi is gone. NetworkManager picks the DNS default by this, not by
+/// the route metric.
+const DNS_PRIORITY: i32 = 200;
+
+/// The profile for the session `s` on `link`: the session's addresses, a
+/// default route per family and the carrier's DNS, metered, without LLMNR
+/// or mDNS (no one to ask on a carrier link, and each query wakes the
+/// modem). A family the network refused is disabled. The link's MTU stays
+/// dmail's: a generic profile has none, only `ipv6.mtu`.
+pub fn profile(link: &str, s: &data::Session) -> Settings {
+    let connection = HashMap::from([
+        ("id", Value::from("Mobile data")),
+        ("uuid", Value::from(UUID)),
+        ("type", Value::from("generic")),
+        ("interface-name", Value::from(link.to_string())),
+        ("autoconnect", Value::from(true)),
+        // NM_METERED_YES; NM_SETTING_CONNECTION_MDNS_NO and LLMNR_NO.
+        ("metered", Value::from(1i32)),
+        ("mdns", Value::from(0i32)),
+        ("llmnr", Value::from(0i32)),
+    ]);
+    // The "dns" properties rather than "dns-data", which older
+    // NetworkManager does not know: IPv4 as network-order numbers.
+    let ipv4 = match &s.v4 {
+        Some(v4) => family(
+            v4.address.to_string(),
+            v4.prefix,
+            "0.0.0.0",
+            Value::from(
+                v4.dns
+                    .iter()
+                    .map(|a| u32::from_ne_bytes(a.octets()))
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+        None => disabled(),
+    };
+    let mut ipv6 = match &s.v6 {
+        Some(v6) => family(
+            v6.address.to_string(),
+            v6.prefix,
+            "::",
+            Value::from(
+                v6.dns
+                    .iter()
+                    .map(|a| a.octets().to_vec())
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+        None => disabled(),
+    };
+    if let Some(mtu) = s.v6.as_ref().and_then(|v6| v6.mtu) {
+        ipv6.insert("mtu", Value::from(mtu));
+    }
+    HashMap::from([
+        ("connection", connection),
+        ("generic", HashMap::new()),
+        ("ipv4", ipv4),
+        ("ipv6", ipv6),
+    ])
+}
+
+/// One family's settings: the address, a default route on the link and the
+/// carrier's servers.
+fn family(
+    address: String,
+    prefix: u8,
+    any: &str,
+    dns: Value<'static>,
+) -> HashMap<&'static str, Value<'static>> {
+    let entry = |key: &'static str, address: String, prefix: u8| {
+        Value::from(vec![HashMap::from([
+            (key, Value::from(address)),
+            ("prefix", Value::from(u32::from(prefix))),
+        ])])
+    };
+    HashMap::from([
+        ("method", Value::from("manual")),
+        ("address-data", entry("address", address, prefix)),
+        ("route-data", entry("dest", any.to_string(), 0)),
+        ("route-metric", Value::from(ROUTE_METRIC)),
+        ("dns", dns),
+        ("dns-priority", Value::from(DNS_PRIORITY)),
+    ])
+}
+
+fn disabled() -> HashMap<&'static str, Value<'static>> {
+    HashMap::from([("method", Value::from("disabled"))])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    fn session() -> data::Session {
+        data::Session {
+            v4: Some(data::Settings {
+                address: Ipv4Addr::new(192, 0, 0, 2),
+                prefix: 27,
+                gateway: None,
+                dns: vec![Ipv4Addr::new(192, 0, 0, 30)],
+                mtu: Some(1472),
+            }),
+            v6: Some(data::Settings6 {
+                address: "2607:fb91::2a".parse().unwrap(),
+                prefix: 64,
+                gateway: None,
+                dns: vec!["fd00:976a::9".parse().unwrap()],
+                mtu: Some(1472),
+            }),
+        }
+    }
+
+    fn get<'a>(p: &'a Settings, setting: &str, key: &str) -> &'a Value<'static> {
+        p.get(setting)
+            .and_then(|s| s.get(key))
+            .unwrap_or_else(|| panic!("no {setting}.{key}"))
+    }
+
+    fn entry(key: &'static str, address: &str, prefix: u32) -> Value<'static> {
+        Value::from(vec![HashMap::from([
+            (key, Value::from(address.to_string())),
+            ("prefix", Value::from(prefix)),
+        ])])
+    }
+
+    #[test]
+    fn a_metered_generic_profile_on_the_link() {
+        let p = profile("cell0", &session());
+        assert_eq!(get(&p, "connection", "type"), &Value::from("generic"));
+        assert_eq!(
+            get(&p, "connection", "interface-name"),
+            &Value::from("cell0")
+        );
+        assert_eq!(get(&p, "connection", "uuid"), &Value::from(UUID));
+        assert_eq!(get(&p, "connection", "autoconnect"), &Value::from(true));
+        // NM_METERED_YES, NM_SETTING_CONNECTION_{MDNS,LLMNR}_NO.
+        assert_eq!(get(&p, "connection", "metered"), &Value::from(1i32));
+        assert_eq!(get(&p, "connection", "mdns"), &Value::from(0i32));
+        assert_eq!(get(&p, "connection", "llmnr"), &Value::from(0i32));
+    }
+
+    #[test]
+    fn both_families_with_default_routes_and_carrier_dns() {
+        let p = profile("cell0", &session());
+        assert_eq!(get(&p, "ipv4", "method"), &Value::from("manual"));
+        assert_eq!(
+            get(&p, "ipv4", "address-data"),
+            &entry("address", "192.0.0.2", 27)
+        );
+        assert_eq!(get(&p, "ipv4", "route-data"), &entry("dest", "0.0.0.0", 0));
+        assert_eq!(get(&p, "ipv4", "route-metric"), &Value::from(10000i64));
+        // Network byte order, as the "dns" property takes it.
+        let dns4 = u32::from_ne_bytes([192, 0, 0, 30]);
+        assert_eq!(get(&p, "ipv4", "dns"), &Value::from(vec![dns4]));
+        assert_eq!(get(&p, "ipv4", "dns-priority"), &Value::from(200i32));
+
+        assert_eq!(get(&p, "ipv6", "method"), &Value::from("manual"));
+        assert_eq!(
+            get(&p, "ipv6", "address-data"),
+            &entry("address", "2607:fb91::2a", 64)
+        );
+        assert_eq!(get(&p, "ipv6", "route-data"), &entry("dest", "::", 0));
+        assert_eq!(get(&p, "ipv6", "route-metric"), &Value::from(10000i64));
+        let dns6 = "fd00:976a::9"
+            .parse::<Ipv6Addr>()
+            .unwrap()
+            .octets()
+            .to_vec();
+        assert_eq!(get(&p, "ipv6", "dns"), &Value::from(vec![dns6]));
+        assert_eq!(get(&p, "ipv6", "dns-priority"), &Value::from(200i32));
+        assert_eq!(get(&p, "ipv6", "mtu"), &Value::from(1472u32));
+    }
+
+    #[test]
+    fn a_family_the_network_refused_is_disabled() {
+        let only6 = data::Session {
+            v4: None,
+            ..session()
+        };
+        let p = profile("cell0", &only6);
+        assert_eq!(get(&p, "ipv4", "method"), &Value::from("disabled"));
+        assert!(!p["ipv4"].contains_key("address-data"));
+        assert!(!p["ipv4"].contains_key("dns"));
+        assert_eq!(get(&p, "ipv6", "method"), &Value::from("manual"));
+
+        let only4 = data::Session {
+            v6: None,
+            ..session()
+        };
+        let p = profile("cell0", &only4);
+        assert_eq!(get(&p, "ipv6", "method"), &Value::from("disabled"));
+        assert!(!p["ipv6"].contains_key("mtu"));
+        assert_eq!(get(&p, "ipv4", "method"), &Value::from("manual"));
+    }
+}
