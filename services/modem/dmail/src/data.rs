@@ -1,7 +1,7 @@
 //! Mobile data on the modem side: the data port and its framing (DPM, WDA),
 //! the session (WDS) and the settings it hands out.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use crate::config::Qmap;
@@ -23,7 +23,8 @@ const LINK_LAYER_RAW_IP: u32 = 2;
 /// QMAP with the MAPv4 checksum header and trailer.
 const AGGREGATION_QMAP_V4: u32 = 8;
 const AGGREGATION_QMAP_V5: u32 = 9;
-const IPV4: u8 = 4;
+pub const IPV4: u8 = 4;
+pub const IPV6: u8 = 6;
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Starting a session waits for the network to accept it.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -95,8 +96,10 @@ pub async fn bind_subscription(wds: &Client, subscription: u32) -> Result<(), Er
     wds.call(msg, TIMEOUT).await.map(drop)
 }
 
-pub async fn prefer_ipv4(wds: &Client) -> Result<(), Error> {
-    let msg = Message::request(WDS_SET_IP_FAMILY).with(0x01, [IPV4]);
+/// The IP family of this WDS client's sessions, `IPV4` or `IPV6`. QMI runs
+/// one family per client: a dual-stack session is two clients on one mux.
+pub async fn set_family(wds: &Client, family: u8) -> Result<(), Error> {
+    let msg = Message::request(WDS_SET_IP_FAMILY).with(0x01, [family]);
     wds.call(msg, TIMEOUT).await.map(drop)
 }
 
@@ -192,12 +195,17 @@ pub fn end_reason(msg: &Message) -> EndReason {
     }
 }
 
-/// Starts an IPv4 session on `apn`. Returns the outcome, the session handle on
-/// success, and the network's reasons on failure.
-pub async fn start(wds: &Client, apn: &str) -> Result<(Result<u32, Error>, EndReason), Error> {
+/// Starts a session of `family` (`IPV4` or `IPV6`) on `apn`. Returns the
+/// outcome, the session handle on success, and the network's reasons on
+/// failure.
+pub async fn start(
+    wds: &Client,
+    apn: &str,
+    family: u8,
+) -> Result<(Result<u32, Error>, EndReason), Error> {
     let msg = Message::request(WDS_START_NETWORK)
         .with(0x14, apn.as_bytes())
-        .with(0x19, [IPV4]);
+        .with(0x19, [family]);
     let reply = wds.request(msg, START_TIMEOUT).await?;
     let outcome = reply.result().and_then(|()| match reply.tlv(0x01) {
         Some(&[a, b, c, d]) => Ok(u32::from_le_bytes([a, b, c, d])),
@@ -248,8 +256,83 @@ pub fn parse_settings(msg: &Message) -> Result<Settings, Error> {
 }
 
 pub async fn settings(wds: &Client) -> Result<Settings, Error> {
+    parse_settings(&current_settings(wds).await?)
+}
+
+async fn current_settings(wds: &Client) -> Result<Message, Error> {
     let msg = Message::request(WDS_GET_CURRENT_SETTINGS).with(0x10, 0xffffu32.to_le_bytes());
-    parse_settings(&wds.call(msg, TIMEOUT).await?)
+    wds.call(msg, TIMEOUT).await
+}
+
+/// What the network gave an IPv6 session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings6 {
+    pub address: Ipv6Addr,
+    pub prefix: u8,
+    pub gateway: Option<Ipv6Addr>,
+    pub dns: Vec<Ipv6Addr>,
+    pub mtu: Option<u32>,
+}
+
+/// An IPv6 address in network order, 16 bytes, and the prefix length after
+/// it where the TLV has one.
+fn ipv6(msg: &Message, t: u8) -> Option<(Ipv6Addr, Option<u8>)> {
+    let v = msg.tlv(t)?;
+    let octets: [u8; 16] = v.get(..16)?.try_into().ok()?;
+    Some((Ipv6Addr::from(octets), v.get(16).copied()))
+}
+
+pub fn parse_settings6(msg: &Message) -> Result<Settings6, Error> {
+    let (address, prefix) = ipv6(msg, 0x25).ok_or(Error::Malformed("no IPv6 address"))?;
+    Ok(Settings6 {
+        address,
+        prefix: prefix.unwrap_or(64),
+        gateway: ipv6(msg, 0x26).map(|(a, _)| a),
+        dns: [0x27, 0x28]
+            .iter()
+            .filter_map(|&t| ipv6(msg, t).map(|(a, _)| a))
+            .collect(),
+        mtu: match msg.tlv(0x29) {
+            Some(&[a, b, c, d]) => Some(u32::from_le_bytes([a, b, c, d])),
+            _ => None,
+        },
+    })
+}
+
+pub async fn settings6(wds: &Client) -> Result<Settings6, Error> {
+    parse_settings6(&current_settings(wds).await?)
+}
+
+/// A running session: what each family got. At least one is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    pub v4: Option<Settings>,
+    pub v6: Option<Settings6>,
+}
+
+impl Session {
+    /// The address Data1 shows: IPv4 where there is one, else IPv6.
+    pub fn address(&self) -> String {
+        match (&self.v4, &self.v6) {
+            (Some(s), _) => format!("{}/{}", s.address, s.prefix),
+            (None, Some(s)) => format!("{}/{}", s.address, s.prefix),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Both families' DNS servers, IPv4 first.
+    pub fn dns(&self) -> Vec<IpAddr> {
+        let v4 = self.v4.iter().flat_map(|s| s.dns.iter().map(|&a| a.into()));
+        let v6 = self.v6.iter().flat_map(|s| s.dns.iter().map(|&a| a.into()));
+        v4.chain(v6).collect()
+    }
+
+    /// The smaller MTU the network gave, if it gave one.
+    pub fn mtu(&self) -> Option<u32> {
+        let v4 = self.v4.as_ref().and_then(|s| s.mtu);
+        let v6 = self.v6.as_ref().and_then(|s| s.mtu);
+        v4.into_iter().chain(v6).min()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +373,58 @@ mod tests {
         assert_eq!(s.prefix, 29);
         assert_eq!(s.dns, [Ipv4Addr::new(1, 1, 1, 1)]);
         assert_eq!((s.gateway, s.mtu), (None, Some(1500)));
+    }
+
+    #[test]
+    fn parses_ipv6_settings() {
+        let mut address = vec![
+            0x26, 0x07, 0xfb, 0x91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2a,
+        ];
+        address.push(64);
+        let dns = vec![0xfd, 0, 0x97, 0x6a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09];
+        let msg = Message::request(WDS_GET_CURRENT_SETTINGS)
+            .with(0x25, address)
+            .with(0x27, dns.clone())
+            .with(0x29, 1500u32.to_le_bytes());
+        let s = parse_settings6(&msg).unwrap();
+        assert_eq!(s.address, "2607:fb91::2a".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(s.prefix, 64);
+        assert_eq!(s.dns, ["fd00:976a::9".parse::<Ipv6Addr>().unwrap()]);
+        assert_eq!((s.gateway, s.mtu), (None, Some(1500)));
+        // No address: no IPv6 session.
+        let msg = Message::request(WDS_GET_CURRENT_SETTINGS).with(0x27, dns);
+        assert!(parse_settings6(&msg).is_err());
+    }
+
+    #[test]
+    fn a_session_shows_ipv4_first() {
+        let v4 = Settings {
+            address: Ipv4Addr::new(192, 0, 0, 2),
+            prefix: 27,
+            gateway: None,
+            dns: vec![Ipv4Addr::new(192, 0, 0, 30)],
+            mtu: Some(1472),
+        };
+        let v6 = Settings6 {
+            address: "2607:fb91::2a".parse().unwrap(),
+            prefix: 64,
+            gateway: None,
+            dns: vec!["fd00:976a::9".parse().unwrap()],
+            mtu: Some(1500),
+        };
+        let both = Session {
+            v4: Some(v4),
+            v6: Some(v6.clone()),
+        };
+        assert_eq!(both.address(), "192.0.0.2/27");
+        assert_eq!(both.dns().len(), 2);
+        assert_eq!(both.mtu(), Some(1472));
+        let only6 = Session {
+            v4: None,
+            v6: Some(v6),
+        };
+        assert_eq!(only6.address(), "2607:fb91::2a/64");
+        assert_eq!(only6.mtu(), Some(1500));
     }
 
     #[test]
