@@ -26,6 +26,13 @@ pub enum Update {
     },
 }
 
+/// Text as the keyboard types it: one line, single spaces, no padding.
+/// Engines may put line breaks between segments (whisper.cpp's server
+/// does), which would land in the app's field as new lines.
+pub fn tidy(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Why an engine failed. `code` is the stable word the D-Bus API sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineError {
@@ -107,6 +114,13 @@ pub trait Engine: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidy_makes_one_line() {
+        assert_eq!(tidy(" It was.\n It was not\n.\n"), "It was. It was not .");
+        assert_eq!(tidy("a\t\tb\r\nc"), "a b c");
+        assert_eq!(tidy(" \n "), "");
+    }
 
     #[test]
     fn error_codes_are_stable() {

@@ -12,7 +12,10 @@ fn reads_a_key_from_the_session_secret_service() {
         eprintln!("skipped: SPEECHD_TEST_SECRET is not set");
         return;
     };
-    let item = |account: &str| SecretRef::SecretService { service: "speechd".into(), account: account.into() };
+    let item = |account: &str| SecretRef::SecretService {
+        service: "speechd".into(),
+        account: account.into(),
+    };
     assert_eq!(SecretService.resolve(&item("test")).unwrap(), expected);
     let missing = SecretService.resolve(&item("no-such-account")).unwrap_err();
     assert!(missing.contains("no keyring item"), "{missing}");

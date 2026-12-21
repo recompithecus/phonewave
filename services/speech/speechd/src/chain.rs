@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use crate::engine::{Engine, EngineError, Update};
+use crate::engine::{Engine, EngineError, Update, tidy};
 
 /// One configured engine, ready to run.
 pub struct Entry {
@@ -158,13 +158,17 @@ impl Chain {
             let update = match update {
                 Update::Partial { phrase, text } => Update::Partial {
                     phrase: self.map(phrase),
-                    text,
+                    text: tidy(&text),
                 },
                 Update::Final { phrase, text, end } => {
                     let phrase = self.map(phrase);
                     self.commit(end);
                     self.committed_phrases = self.committed_phrases.max(phrase + 1);
-                    Update::Final { phrase, text, end }
+                    Update::Final {
+                        phrase,
+                        text: tidy(&text),
+                        end,
+                    }
                 }
             };
             out.push(Event::Text {

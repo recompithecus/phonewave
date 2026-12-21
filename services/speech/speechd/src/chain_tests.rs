@@ -145,3 +145,60 @@ fn an_empty_stack_fails() {
     let mut chain = Chain::new(Vec::new());
     assert_eq!(chain.begin().unwrap_err().code(), "no-engine");
 }
+
+/// Says one fixed text with line breaks, as whisper.cpp's server does.
+struct Multiline;
+
+impl Engine for Multiline {
+    fn name(&self) -> &str {
+        "multiline"
+    }
+    fn streaming(&self) -> bool {
+        true
+    }
+    fn begin(&mut self) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn push_audio(&mut self, _: &[f32]) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn poll(&mut self) -> Result<Vec<Update>, EngineError> {
+        Ok(vec![Update::Partial {
+            phrase: 0,
+            text: " It was\n the best".into(),
+        }])
+    }
+    fn finish(&mut self) -> Result<Vec<Update>, EngineError> {
+        Ok(vec![Update::Final {
+            phrase: 0,
+            text: " It was the best of times,\n it was the worst\n.\n".into(),
+            end: None,
+        }])
+    }
+    fn cancel(&mut self) {}
+}
+
+#[test]
+fn every_engine_text_leaves_the_chain_on_one_line() {
+    let mut chain = Chain::new(vec![Entry {
+        label: "m".into(),
+        engine: Box::new(Multiline),
+    }]);
+    chain.begin().unwrap();
+    chain.push(&[0.1]).unwrap();
+    let mut events = chain.poll().unwrap();
+    events.extend(chain.finish().unwrap());
+    let texts: Vec<String> = texts(&events)
+        .into_iter()
+        .map(|(u, _)| match u {
+            Update::Partial { text, .. } | Update::Final { text, .. } => text,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "It was the best",
+            "It was the best of times, it was the worst ."
+        ]
+    );
+}

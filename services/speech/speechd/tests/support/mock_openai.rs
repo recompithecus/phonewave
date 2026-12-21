@@ -125,5 +125,10 @@ fn serve(stream: TcpStream, behaviour: &Behaviour, seen: &Mutex<Vec<Request>>) {
 }
 
 fn json_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t");
+    format!("\"{escaped}\"")
 }

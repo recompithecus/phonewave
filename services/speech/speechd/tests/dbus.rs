@@ -171,7 +171,7 @@ fn a_failing_remote_hands_the_same_audio_to_the_next_remote_over_dbus() {
         return;
     };
     let broken = mock::Mock::start(mock::Behaviour::Status(503));
-    let good = mock::Mock::start(mock::Behaviour::Text("hello world".into()));
+    let good = mock::Mock::start(mock::Behaviour::Text(" hello\n world\n".into()));
     let config = std::env::temp_dir().join(format!("speechd-test-remote-{}", std::process::id()));
     std::fs::create_dir_all(config.join("speechd")).unwrap();
     std::fs::write(
