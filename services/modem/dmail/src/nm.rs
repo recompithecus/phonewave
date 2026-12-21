@@ -38,6 +38,32 @@ pub const ROUTE_METRIC: i64 = 10000;
 /// the route metric.
 const DNS_PRIORITY: i32 = 200;
 
+/// Who sets the data link's addresses, routes and DNS for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setup {
+    /// NetworkManager, from dmail's profile.
+    NetworkManager,
+    /// dmail, over rtnetlink and resolved.
+    Dmail,
+}
+
+impl Setup {
+    /// NetworkManager once it took the link; dmail when NetworkManager does
+    /// not run (`None`) or did not take it, so mobile data works either way.
+    pub fn choose(handed_over: Option<&Result<(), String>>) -> Setup {
+        match handed_over {
+            Some(Ok(())) => Setup::NetworkManager,
+            Some(Err(_)) | None => Setup::Dmail,
+        }
+    }
+
+    /// dmail sets the addresses and routes itself, gives resolved the
+    /// carrier's DNS and follows the routes to mark it the DNS default.
+    pub fn by_dmail(self) -> bool {
+        self == Setup::Dmail
+    }
+}
+
 /// The profile for the session `s` on `link`: the session's addresses, a
 /// default route per family and the carrier's DNS, metered, without LLMNR
 /// or mDNS (no one to ask on a carrier link, and each query wakes the
@@ -301,6 +327,24 @@ mod tests {
             (key, Value::from(address.to_string())),
             ("prefix", Value::from(prefix)),
         ])])
+    }
+
+    #[test]
+    fn networkmanager_sets_the_link_up_once_it_took_it() {
+        assert_eq!(Setup::choose(Some(&Ok(()))), Setup::NetworkManager);
+        assert!(!Setup::NetworkManager.by_dmail());
+    }
+
+    #[test]
+    fn dmail_sets_the_link_up_without_networkmanager() {
+        assert_eq!(Setup::choose(None), Setup::Dmail);
+        assert!(Setup::Dmail.by_dmail());
+    }
+
+    #[test]
+    fn dmail_sets_the_link_up_when_networkmanager_does_not_take_it() {
+        let refused = Err("NetworkManager does not manage cell0".to_string());
+        assert_eq!(Setup::choose(Some(&refused)), Setup::Dmail);
     }
 
     #[test]

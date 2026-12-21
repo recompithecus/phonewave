@@ -26,7 +26,7 @@ use crate::qrtr::{self, Addr, Event as QrtrEvent, Lookup, Service};
 use crate::sim::{self, Pin};
 use crate::sms::store::Store;
 use crate::sms::{pdu, wms};
-use crate::{apn, data, location, modem, network, nmea, resolved, voice, xtra};
+use crate::{apn, data, location, modem, network, nm, nmea, resolved, voice, xtra};
 
 const SETUP: &str = "/usr/lib/dmail/modem-setup";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -430,6 +430,8 @@ impl Daemon<'_> {
             refused: false,
             dns: Vec::new(),
             dns_default: None,
+            setup: None,
+            bus: self.bus.connection().clone(),
             calls: Vec::new(),
             ims: Registration::Off,
             gnss: None,
@@ -1007,6 +1009,10 @@ struct Life {
     /// them (None until it was told).
     dns: Vec<std::net::IpAddr>,
     dns_default: Option<bool>,
+    /// Who set the running session's link up.
+    setup: Option<nm::Setup>,
+    /// The system bus, for NetworkManager.
+    bus: zbus::Connection,
     /// The modem's calls.
     calls: Vec<Tracked>,
     ims: Registration,
@@ -1448,7 +1454,8 @@ impl Life {
                 });
                 self.dns = s.dns();
                 self.dns_default = None;
-                if let Ok(index) = netlink::index(LINK)
+                if self.setup.is_some_and(nm::Setup::by_dmail)
+                    && let Ok(index) = netlink::index(LINK)
                     && let Err(e) = resolved::set_link(d.bus.connection(), index, &self.dns).await
                 {
                     log(format!("cellular DNS: {e}"));
@@ -1527,25 +1534,18 @@ impl Life {
         self.netlink.set_up(LINK, Some(mtu)).map_err(net)?;
         if let Some(v4) = &mut s.v4 {
             v4.mtu = Some(mtu);
-            self.netlink
-                .add_address(LINK, v4.address, v4.prefix)
-                .map_err(net)?;
-            self.netlink
-                .add_default_route(LINK, ROUTE_METRIC)
-                .map_err(net)?;
         }
         if let Some(v6) = &mut s.v6 {
             v6.mtu = Some(mtu);
-            self.netlink
-                .add_address6(LINK, v6.address, v6.prefix)
-                .map_err(net)?;
-            self.netlink
-                .add_default_route6(LINK, ROUTE_METRIC)
-                .map_err(net)?;
+        }
+        let setup = self.hand_over(&s).await;
+        self.setup = Some(setup);
+        if setup.by_dmail() {
+            self.set_addresses(&s).map_err(net)?;
         }
         let dns: Vec<_> = s.dns().iter().map(ToString::to_string).collect();
         log(format!(
-            "data session up on {apn:?}: {}, mtu {mtu}, dns {}",
+            "data session up on {apn:?} ({setup:?} sets {LINK} up): {}, mtu {mtu}, dns {}",
             [
                 s.v4.as_ref().map(|v| v.address.to_string()),
                 s.v6.as_ref().map(|v| v.address.to_string())
@@ -1557,6 +1557,35 @@ impl Life {
             dns.join(" ")
         ));
         Ok(s)
+    }
+
+    /// Hands the link to NetworkManager if it runs; returns who sets it up.
+    /// A profile NetworkManager could not apply goes again.
+    async fn hand_over(&self, s: &data::Session) -> nm::Setup {
+        if !nm::running(&self.bus).await {
+            return nm::Setup::choose(None);
+        }
+        let handed = nm::hand_over(&self.bus, LINK, &nm::profile(LINK, s)).await;
+        if let Err(e) = &handed {
+            log(format!("NetworkManager: {e}; dmail sets {LINK} up itself"));
+            if let Err(e) = nm::take_back(&self.bus).await {
+                log(format!("NetworkManager: {e}"));
+            }
+        }
+        nm::Setup::choose(Some(&handed))
+    }
+
+    /// The session's addresses and default routes, where dmail sets them.
+    fn set_addresses(&self, s: &data::Session) -> std::io::Result<()> {
+        if let Some(v4) = &s.v4 {
+            self.netlink.add_address(LINK, v4.address, v4.prefix)?;
+            self.netlink.add_default_route(LINK, ROUTE_METRIC)?;
+        }
+        if let Some(v6) = &s.v6 {
+            self.netlink.add_address6(LINK, v6.address, v6.prefix)?;
+            self.netlink.add_default_route6(LINK, ROUTE_METRIC)?;
+        }
+        Ok(())
     }
 
     /// Opens and frames the data port, once per modem life; the data session
@@ -1588,6 +1617,10 @@ impl Life {
     /// while the session's default route is the best one, so lookups on
     /// Wi-Fi never wake the modem.
     async fn follow_routes(&mut self, d: &Daemon<'_>) {
+        // NetworkManager marks the DNS default by dns-priority itself.
+        if !self.setup.is_some_and(nm::Setup::by_dmail) {
+            return;
+        }
         if !self.connected() || self.dns.is_empty() {
             return;
         }
@@ -1650,6 +1683,11 @@ impl Life {
         self.retry_at = None;
         self.dns.clear();
         self.dns_default = None;
+        if self.setup.take() == Some(nm::Setup::NetworkManager)
+            && let Err(e) = nm::take_back(&self.bus).await
+        {
+            log(format!("NetworkManager: {e}"));
+        }
         if let Some(handle) = self.session.take()
             && let Err(e) = data::stop(&self.m.wds, handle).await
         {
