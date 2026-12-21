@@ -6,8 +6,8 @@ NPUD_LDFLAGS := -ldl -lm -lpthread -Wl,--enable-new-dtags
 
 all: npud npud-test
 
-npud: npud.c npud-listen.c npud-listen.h fsr4-graph.c fsr4-graph.h fg-graph.c fg-graph.h npud-proto.h
-	$(CROSS_CC) $(NPUD_CFLAGS) -o $@ npud.c npud-listen.c fsr4-graph.c fg-graph.c $(NPUD_LDFLAGS)
+npud: npud.c npud-util.c npud-qnn.c npud-session.c npud-fsr4.c npud-fg.c npud-core.h npud-listen.c npud-listen.h fsr4-graph.c fsr4-graph.h fg-graph.c fg-graph.h npud-proto.h
+	$(CROSS_CC) $(NPUD_CFLAGS) -o $@ npud.c npud-util.c npud-qnn.c npud-session.c npud-fsr4.c npud-fg.c npud-listen.c fsr4-graph.c fg-graph.c $(NPUD_LDFLAGS)
 
 npud-test: npud-test.c npud-proto.h
 	$(CROSS_CC) $(NPUD_CFLAGS) -o $@ npud-test.c $(NPUD_LDFLAGS)

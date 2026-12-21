@@ -25,6 +25,18 @@ bytes between the two sockets does not work. A client tries the path first,
 then the abstract name. `npud-test` connects to the path that `NPUD_SOCKET`
 names. `make check` runs the socket tests on the build host.
 
+## Source files
+
+| File | Holds |
+|---|---|
+| `npud.c` | command line, poll loop, request dispatch |
+| `npud-listen.c` | the two listening sockets |
+| `npud-qnn.c` | QNN backend and device, burst power vote, dma-buf tensors |
+| `npud-session.c` | session slots, doorbell thread, teardown |
+| `npud-fsr4.c`, `npud-fg.c` | FSR 4 and frame-generation sessions and their graph caches |
+| `npud-util.c` | clocks, hashing, socket I/O |
+| `npud-core.h` | declarations the daemon's files share (clients use `npud-proto.h`) |
+
 ## Built-in models
 
 - **FSR 4.1.1 INT8 U-Net** (`fsr4-graph.c`): 38-conv zero-spill strip upscaler.
