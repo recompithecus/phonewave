@@ -242,6 +242,7 @@ pub struct DataProps {
     pub interface: String,
     pub apn: String,
     pub address: String,
+    pub address6: String,
     pub dns: Vec<String>,
     pub mtu: u32,
     pub since: i64,
@@ -255,6 +256,7 @@ impl DataProps {
     pub fn end_session(&mut self) {
         self.interface.clear();
         self.address.clear();
+        self.address6.clear();
         self.dns.clear();
         self.mtu = 0;
         self.since = 0;
@@ -295,6 +297,13 @@ impl Data {
     #[zbus(property)]
     fn address(&self) -> String {
         self.props.address.clone()
+    }
+
+    /// The session's IPv6 address with its prefix length,
+    /// "2607:fb91::2a/64"; empty without IPv6 or unless connected.
+    #[zbus(property)]
+    fn address6(&self) -> String {
+        self.props.address6.clone()
     }
 
     /// The carrier's DNS servers for the session.
@@ -1265,6 +1274,9 @@ async fn apply(conn: &Connection, out: Out) -> zbus::Result<()> {
             }
             if old.address != p.address {
                 d.address_changed(e).await?;
+            }
+            if old.address6 != p.address6 {
+                d.address6_changed(e).await?;
             }
             if old.dns != p.dns {
                 d.dns_changed(e).await?;

@@ -1,3 +1,4 @@
+| | `Address6` | `s`: `2607:fb91::2a/64`, while connected with IPv6; empty without |
 # dmail design
 
 MVP on `aston`: SMS, mobile data with a toggle and the network type (2G to

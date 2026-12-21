@@ -312,6 +312,14 @@ impl Session {
         }
     }
 
+    /// The IPv6 address with its prefix length, empty without IPv6: Data1's
+    /// Address6.
+    pub fn address6(&self) -> String {
+        self.v6
+            .as_ref()
+            .map_or_else(String::new, |s| format!("{}/{}", s.address, s.prefix))
+    }
+
     /// Both families' DNS servers, IPv4 first.
     pub fn dns(&self) -> Vec<IpAddr> {
         let v4 = self.v4.iter().flat_map(|s| s.dns.iter().map(|&a| a.into()));
@@ -409,6 +417,7 @@ mod tests {
             v6: Some(v6.clone()),
         };
         assert_eq!(both.address(), "192.0.0.2/27");
+        assert_eq!(both.address6(), "2607:fb91::2a/64");
         assert_eq!(both.dns().len(), 2);
         assert_eq!(both.mtu(), Some(1472));
         let only6 = Session {
@@ -416,6 +425,7 @@ mod tests {
             v6: Some(v6),
         };
         assert_eq!(only6.address(), "2607:fb91::2a/64");
+        assert_eq!(Session::default().address6(), "");
         assert_eq!(only6.mtu(), Some(1500));
     }
 

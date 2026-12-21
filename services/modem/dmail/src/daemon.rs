@@ -1441,6 +1441,7 @@ impl Life {
                     p.interface = LINK.into();
                     p.apn = apn;
                     p.address = s.address();
+                    p.address6 = s.address6();
                     p.dns = s.dns().iter().map(ToString::to_string).collect();
                     p.mtu = s.mtu().unwrap_or(0);
                     p.since = now();
