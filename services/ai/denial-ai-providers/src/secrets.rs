@@ -103,11 +103,35 @@ async fn unlock(
     Ok(())
 }
 async fn read(conn: &Connection, service: &Proxy<'_>, item: &Proxy<'_>) -> Result<String, Error> {
-    let (_, session): (OwnedValue, Path) = service
-        .call("OpenSession", &("plain", Value::from("")))
+    use crate::session::{ALGORITHM, Sealed, Session};
+    let mut channel = Session::new().map_err(|_| Error::Unavailable)?;
+    let (output, session): (OwnedValue, Path) = service
+        .call(
+            "OpenSession",
+            &(ALGORITHM, Value::from(channel.public().to_vec())),
+        )
         .await?;
-    type Secret = (Path, Vec<u8>, Vec<u8>, String);
-    let result: zbus::Result<Secret> = item.call("GetSecret", &(&session,)).await;
+    // Always close, including malformed peer replies and failed reads.
+    let result = async {
+        let public = Vec::<u8>::try_from(output).map_err(|_| Error::Unavailable)?;
+        channel.open(&public).map_err(|_| Error::Unavailable)?;
+        let (path, iv, value, _): (Path, Vec<u8>, Vec<u8>, String) = item
+            .call("GetSecret", &(&session,))
+            .await
+            .map_err(|_| Error::KeyringLocked)?;
+        if path != session {
+            return Err(Error::InvalidKey);
+        }
+        let plain = channel
+            .unseal(&Sealed { iv, value })
+            .map_err(|_| Error::InvalidKey)?;
+        let text = std::str::from_utf8(&plain).map_err(|_| Error::InvalidKey)?;
+        if text.trim().is_empty() {
+            return Err(Error::InvalidKey);
+        }
+        Ok(text.to_owned())
+    }
+    .await;
     let _ = conn
         .call_method(
             Some(NAME),
@@ -117,10 +141,5 @@ async fn read(conn: &Connection, service: &Proxy<'_>, item: &Proxy<'_>) -> Resul
             &(),
         )
         .await;
-    let (_, _, value, _) = result.map_err(|_| Error::KeyringLocked)?;
-    let key = String::from_utf8(value).map_err(|_| Error::InvalidKey)?;
-    if key.trim().is_empty() {
-        return Err(Error::InvalidKey);
-    }
-    Ok(key)
+    result
 }

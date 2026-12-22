@@ -66,8 +66,8 @@ never overrides a hard skip.
 worker thread. Keep a successful value in request memory and return
 `Access::Ready` to the planner. On failure return `error.access()`. No
 window means no Unlock call. The adapter searches the default collection
-only and rejects ambiguous matches. The session uses the Secret Service
-plain algorithm on the user's session bus, as speechd does.
+only and rejects ambiguous matches. Readers and writers use `session::Session`
+with `dh-ietf1024-sha256-aes128-cbc-pkcs7`. There is no plain fallback.
 
 Run `bash tests/isolated.sh target/debug/deps/keyring-<hash>` after a test
 build. The fixture creates a private bus and data folder, then dismisses

@@ -2,6 +2,7 @@
 mod config;
 mod policy;
 pub mod secrets;
+pub mod session;
 mod state;
 
 pub use config::{Capability, Context, Endpoint, Reach, Registry, Route, Runtime, SecretRef};
