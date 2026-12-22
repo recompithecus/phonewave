@@ -233,23 +233,9 @@ pub fn run(
         held: Vec::new(),
         held_engine: String::new(),
     };
-    let end = match run.chain.begin() {
-        Err(all) => End::Failed(all),
-        Ok(events) => {
-            run.send(events);
-            listen(&mut run, source, &control, options)
-        }
-    };
-    close(&mut run, end);
-    run.chain
-}
-
-fn listen(
-    run: &mut Run,
-    source: &dyn AudioSource,
-    control: &Receiver<Control>,
-    options: Options,
-) -> End {
+    // The mic opens first and records while the engine loads (Parakeet
+    // takes 1.3-1.5 s): the user speaks right after the tap, and those
+    // words wait in the channel instead of being lost.
     let (tx, rx) = channel();
     let guard = match source.open(tx) {
         Ok(guard) => guard,
@@ -258,9 +244,31 @@ fn listen(
                 code: "mic-unavailable".into(),
                 message: why,
             });
-            return End::Abort("error");
+            close(&mut run, End::Abort("error"));
+            return run.chain;
         }
     };
+    let end = match run.chain.begin() {
+        Err(all) => {
+            drop(guard);
+            End::Failed(all)
+        }
+        Ok(events) => {
+            run.send(events);
+            listen(&mut run, rx, guard, &control, options)
+        }
+    };
+    close(&mut run, end);
+    run.chain
+}
+
+fn listen(
+    run: &mut Run,
+    rx: Receiver<Captured>,
+    guard: Box<dyn crate::capture::Guard>,
+    control: &Receiver<Control>,
+    options: Options,
+) -> End {
     (run.emit)(Out::State("listening"));
     run.last_words = Instant::now();
     let mut last_poll = Instant::now();
@@ -314,6 +322,16 @@ fn listen(
     };
     // The mic closes before the last phrase is finished.
     drop(guard);
+    // Audio already captured still counts on Stop or silence (a Stop sent
+    // while the engine loaded finds it all waiting); a cancel drops it.
+    if let End::Finish(_) = end {
+        while let Ok(Captured::Audio(samples)) = rx.try_recv() {
+            let pushed = run.chain.push(&samples);
+            if let Some(failed) = run.step(pushed) {
+                return failed;
+            }
+        }
+    }
     end
 }
 

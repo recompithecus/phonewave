@@ -20,6 +20,7 @@ use crate::chain::Chain;
 use crate::config::{self, EngineEntry};
 use crate::downloads;
 use crate::installed::{self, Installed};
+use crate::journal::Journal;
 use crate::pool::Pool;
 use crate::session::{self, Control, Out};
 use crate::stack;
@@ -156,7 +157,10 @@ impl Speech {
         std::thread::Builder::new()
             .name(format!("speechd-session-{id}"))
             .spawn(move || {
+                let names: Vec<String> = list.iter().map(|e| e.name.clone()).collect();
+                let mut journal = Journal::new(id, options.session.mode, &language, &names);
                 let mut emit = |out: Out| {
+                    journal.note(&out);
                     let _ = events.send_blocking((id, out));
                 };
                 lock_pool(&pool).retain(&list);

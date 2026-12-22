@@ -239,7 +239,7 @@ fn a_failing_engine_hands_over_mid_dictation() {
 }
 
 #[test]
-fn every_engine_failing_is_one_error_and_the_mic_never_opens() {
+fn every_engine_failing_is_one_error_and_the_mic_closes_again() {
     let source = Script::new(vec![vec![0.1]]);
     let fakes = vec![
         Fake::new("gpu", FailAt::Begin),
@@ -252,7 +252,11 @@ fn every_engine_failing_is_one_error_and_the_mic_never_opens() {
         .collect();
     assert_eq!(errors.len(), 1);
     assert!(matches!(errors[0], Out::Error { code, .. } if code == "no-model"));
-    assert!(source.keep.lock().unwrap().is_empty(), "the mic opened");
+    assert_eq!(
+        source.open.load(Ordering::SeqCst),
+        0,
+        "the mic is closed again"
+    );
     assert_eq!(stopped(&outs), Some("error"));
 }
 
@@ -326,4 +330,59 @@ fn modes_parse_as_the_contract_names_them() {
     assert_eq!(Mode::parse("manual"), Some(Mode::Manual));
     assert_eq!(Mode::parse("one-sentence"), Some(Mode::OneSentence));
     assert_eq!(Mode::parse("press"), None);
+}
+
+/// An engine whose `begin` takes a while, like Parakeet's first load.
+struct SlowStart(Fake, Duration);
+
+impl Engine for SlowStart {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn streaming(&self) -> bool {
+        true
+    }
+    fn begin(&mut self) -> Result<(), EngineError> {
+        std::thread::sleep(self.1);
+        self.0.begin()
+    }
+    fn push_audio(&mut self, s: &[f32]) -> Result<(), EngineError> {
+        self.0.push_audio(s)
+    }
+    fn poll(&mut self) -> Result<Vec<crate::engine::Update>, EngineError> {
+        self.0.poll()
+    }
+    fn finish(&mut self) -> Result<Vec<crate::engine::Update>, EngineError> {
+        self.0.finish()
+    }
+    fn cancel(&mut self) {
+        self.0.cancel()
+    }
+}
+
+#[test]
+fn words_spoken_while_the_model_loads_are_kept() {
+    // The mic delivers its audio at once, during a 200 ms load; a Stop sent
+    // while loading still lands everything.
+    let source = Script::new(vec![vec![0.1, 0.1, 1.0], vec![0.2, 0.2, 0.2]]);
+    let fake = Fake::new("slow", FailAt::Never);
+    let seen = Arc::clone(&fake.seen);
+    let chain = Chain::new(vec![Entry {
+        label: "slow".into(),
+        engine: Box::new(SlowStart(fake, Duration::from_millis(200))),
+    }]);
+    let (tx, rx) = mpsc::channel();
+    tx.send(Control::Stop).unwrap();
+    let mut outs = Vec::new();
+    run(chain, &source, rx, quick(), &mut |o| outs.push(o));
+    assert_eq!(
+        seen.lock().unwrap().audio.len(),
+        6,
+        "every sample reached the engine"
+    );
+    assert_eq!(
+        words(&outs),
+        ["final 0 2 samples by slow", "final 1 3 samples by slow"]
+    );
+    assert_eq!(stopped(&outs), Some("stopped"));
 }

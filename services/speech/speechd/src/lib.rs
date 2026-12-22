@@ -12,6 +12,7 @@ pub mod downloads;
 pub mod engine;
 pub mod forward;
 pub mod installed;
+pub mod journal;
 pub mod keys;
 pub mod moonshine;
 pub mod phraser;
