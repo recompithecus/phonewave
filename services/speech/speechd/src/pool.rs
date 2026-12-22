@@ -12,6 +12,7 @@ use crate::installed;
 use crate::keys::KeyResolver;
 use crate::moonshine::{Moonshine, Size};
 use crate::remote::Remote;
+use crate::sherpa::{SherpaOffline, SherpaOnline};
 use crate::vosk::Vosk;
 use crate::whisper::Whisper;
 
@@ -27,6 +28,8 @@ pub struct Paths {
     pub whisper: PathBuf,
     /// `libvosk.so`.
     pub vosk: PathBuf,
+    /// speechd's sherpa-onnx shim, `libspeechd-sherpa.so`.
+    pub sherpa: PathBuf,
     /// Models the user installed (`installed.rs`).
     pub data: PathBuf,
 }
@@ -60,6 +63,11 @@ impl Paths {
                 "SPEECHD_VOSK_LIB",
                 option_env!("SPEECHD_VOSK_LIB"),
                 "libvosk.so",
+            ),
+            sherpa: setting(
+                "SPEECHD_SHERPA_LIB",
+                option_env!("SPEECHD_SHERPA_LIB"),
+                "/usr/lib/speechd/libspeechd-sherpa.so",
             ),
             data: installed::default_dir(),
         }
@@ -120,6 +128,16 @@ impl Pool {
                 self.paths.vosk.clone(),
                 model_dir.clone(),
             )),
+            EngineSpec::Sherpa { model, .. } if model.streaming => Box::new(SherpaOnline::new(
+                entry.name.clone(),
+                self.paths.sherpa.clone(),
+                model.clone(),
+            )),
+            EngineSpec::Sherpa { model, .. } => Box::new(SherpaOffline::new(
+                entry.name.clone(),
+                self.paths.sherpa.clone(),
+                model.clone(),
+            )),
         }
     }
 
@@ -159,6 +177,7 @@ mod tests {
             models: "/m".into(),
             whisper: "/w.so".into(),
             vosk: "/v.so".into(),
+            sherpa: "/s.so".into(),
             data: "/d".into(),
         }
     }

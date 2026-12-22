@@ -30,3 +30,9 @@ shim:
 	$(CC) -O2 -Wall -Wextra -shared -fPIC shim/whisper-shim.c -o target/libspeechd-whisper.so $(WHISPER_CFLAGS)
 install-shim: shim
 	install -Dm755 target/libspeechd-whisper.so $(DESTDIR)$(PREFIX)/lib/speechd/libspeechd-whisper.so
+
+# The sherpa-onnx shim (shim/sherpa-shim.c). SHERPA_ONNX is its prefix.
+SHERPA_ONNX ?= /usr
+.PHONY: sherpa-shim
+sherpa-shim:
+	$(CC) -O2 -Wall -Wextra -shared -fPIC shim/sherpa-shim.c -o target/libspeechd-sherpa.so -I$(SHERPA_ONNX)/include -L$(SHERPA_ONNX)/lib -lsherpa-onnx-c-api

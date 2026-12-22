@@ -18,6 +18,7 @@ pub mod phraser;
 pub mod pool;
 pub mod remote;
 pub mod session;
+pub mod sherpa;
 pub mod stack;
 pub mod start_options;
 pub mod vosk;

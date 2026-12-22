@@ -40,6 +40,12 @@ pub fn manifest(model: &Model) -> String {
     if let Some(size) = model.size_class {
         out.push_str(&format!("size = \"{size}\"\n"));
     }
+    if let Some(s) = &model.sherpa {
+        out.push_str(&format!(
+            "streaming = {}\nmodel_type = \"{}\"\nencoder = \"{}\"\ndecoder = \"{}\"\njoiner = \"{}\"\ntokens = \"{}\"\n",
+            s.streaming, s.model_type, s.encoder, s.decoder, s.joiner, s.tokens
+        ));
+    }
     let langs: Vec<String> = model.languages.iter().map(|l| format!("\"{l}\"")).collect();
     out.push_str(&format!("languages = [{}]\n", langs.join(", ")));
     out
@@ -91,6 +97,57 @@ fn fetch_file(
             "{}: got {got} bytes with SHA-256 {sum}, expected {} bytes with {}",
             file.name, file.size, file.sha256
         ));
+    }
+    Ok(())
+}
+
+/// The part of an archive path under `top`; `None` for `top` itself;
+/// an error for anything outside it or climbing out of it.
+fn under_top(name: &Path, top: &str) -> Result<Option<PathBuf>, String> {
+    if name.components().any(|c| {
+        !matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return Err(format!("unsafe path {}", name.display()));
+    }
+    let name: PathBuf = name
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    let rest = name
+        .strip_prefix(top)
+        .map_err(|_| format!("{} is outside {top}/", name.display()))?;
+    Ok((!rest.as_os_str().is_empty()).then(|| rest.to_owned()))
+}
+
+/// Unpacks a `.tar.bz2` like `unzip`: files and folders only, under `top`.
+pub fn untar_bz2(archive: &Path, top: &str, into: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(std::io::BufReader::new(file)));
+    for entry in tar.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        let Some(rest) = under_top(&path, top)? else {
+            continue;
+        };
+        let out = into.join(rest);
+        match entry.header().entry_type() {
+            tar::EntryType::Directory => {
+                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?
+            }
+            tar::EntryType::Regular => {
+                if let Some(parent) = out.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let mut dest =
+                    std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+                std::io::copy(&mut entry, &mut dest).map_err(|e| e.to_string())?;
+            }
+            // Links and devices are not model files.
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -147,7 +204,11 @@ pub fn fetch(dir: &Path, model: &Model, progress: &mut dyn FnMut(f64)) -> Result
             })?;
             if let Some(top) = file.unpack {
                 let archive = staging.join(file.name);
-                unzip(&archive, top, &staging)?;
+                if file.name.ends_with(".tar.bz2") {
+                    untar_bz2(&archive, top, &staging)?;
+                } else {
+                    unzip(&archive, top, &staging)?;
+                }
                 std::fs::remove_file(&archive).map_err(|e| e.to_string())?;
             }
         }

@@ -10,7 +10,7 @@ pub mod ffi;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::engine::{Engine, EngineError, Update};
+use crate::engine::{Engine, EngineError, Update, cpu_threads};
 use crate::phraser::{Phraser, Step, partial_gap};
 use ffi::{Model, Shim};
 
@@ -40,14 +40,6 @@ pub struct Whisper {
     pub partials: bool,
 }
 
-/// CPU threads for decoding: all cores but two, at least one.
-pub fn default_threads() -> usize {
-    std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .saturating_sub(2)
-        .max(1)
-}
-
 /// Whisper writes these for silence or noise; they are not words.
 fn is_noise(text: &str) -> bool {
     let t = text.trim();
@@ -63,7 +55,7 @@ impl Whisper {
             name,
             library,
             model_path,
-            threads: default_threads(),
+            threads: cpu_threads(),
             model: None,
             language: "auto".into(),
             phraser: Phraser::default(),

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use speechd::engine::{Engine, SAMPLE_RATE, Update};
 use speechd::moonshine::{Moonshine, Size};
 use speechd::pool::Paths;
+use speechd::sherpa::{SherpaOffline, SherpaOnline};
 use speechd::vosk::Vosk;
 use speechd::whisper::Whisper;
 
@@ -122,6 +123,29 @@ fn engine(args: &Args, paths: &Paths) -> Box<dyn Engine> {
             let dir = args.model.clone().unwrap_or_default();
             Box::new(Vosk::new("vosk".into(), paths.vosk.clone(), dir))
         }
+        "sherpa" => {
+            // An installed sherpa-onnx folder: its model.toml says how to run it.
+            let dir = args.model.clone().unwrap_or_default();
+            let spec = speechd::installed::read(&dir).map(|m| m.entry.spec);
+            match spec {
+                Ok(speechd::config::EngineSpec::Sherpa { model, .. }) if model.streaming => {
+                    Box::new(SherpaOnline::new(
+                        "sherpa".into(),
+                        paths.sherpa.clone(),
+                        model,
+                    ))
+                }
+                Ok(speechd::config::EngineSpec::Sherpa { model, .. }) => {
+                    let mut e = SherpaOffline::new("sherpa".into(), paths.sherpa.clone(), model);
+                    e.partials = args.partials;
+                    Box::new(e)
+                }
+                other => panic!(
+                    "{}: not a sherpa-onnx model folder: {other:?}",
+                    dir.display()
+                ),
+            }
+        }
         _ => {
             let dir = args
                 .model
@@ -227,8 +251,9 @@ fn report(
                 .and_then(|m| m.file_name())
                 .map_or("?".into(), |n| n.to_string_lossy().into_owned())
         ),
-        "vosk" => format!(
-            "vosk:{}",
+        "vosk" | "sherpa" => format!(
+            "{}:{}",
+            args.engine,
             args.model
                 .as_ref()
                 .and_then(|m| m.file_name())

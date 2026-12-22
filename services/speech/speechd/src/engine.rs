@@ -26,6 +26,15 @@ pub enum Update {
     },
 }
 
+/// CPU threads for an engine that decodes on the CPU: all cores but two,
+/// at least one, so the shell stays smooth while dictating.
+pub fn cpu_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .saturating_sub(2)
+        .max(1)
+}
+
 /// Text as the keyboard types it: one line, single spaces, no padding.
 /// Engines may put line breaks between segments (whisper.cpp's server
 /// does), which would land in the app's field as new lines.

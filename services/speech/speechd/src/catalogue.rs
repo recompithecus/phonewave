@@ -13,6 +13,17 @@ pub struct File {
     pub unpack: Option<&'static str>,
 }
 
+/// A sherpa-onnx transducer's files and kind.
+#[derive(Debug)]
+pub struct SherpaFiles {
+    pub streaming: bool,
+    pub model_type: &'static str,
+    pub encoder: &'static str,
+    pub decoder: &'static str,
+    pub joiner: &'static str,
+    pub tokens: &'static str,
+}
+
 #[derive(Debug)]
 pub struct Model {
     pub id: &'static str,
@@ -25,6 +36,8 @@ pub struct Model {
     pub size_class: Option<&'static str>,
     /// For engines with one model file: the file the manifest names.
     pub main_file: Option<&'static str>,
+    /// For sherpa-onnx models: how to run the folder.
+    pub sherpa: Option<SherpaFiles>,
     pub files: &'static [File],
 }
 
@@ -49,6 +62,7 @@ macro_rules! whisper {
             languages: $langs,
             size_class: None,
             main_file: Some($file),
+            sherpa: None,
             files: &[File {
                 name: $file,
                 url: concat!(HF_LITERAL!(), "/", $file),
@@ -84,6 +98,7 @@ macro_rules! vosk {
             languages: &[$lang],
             size_class: None,
             main_file: None,
+            sherpa: None,
             files: &[File {
                 name: concat!($dir, ".zip"),
                 url: concat!("https://alphacephei.com/vosk/models/", $dir, ".zip"),
@@ -95,7 +110,72 @@ macro_rules! vosk {
     };
 }
 
+macro_rules! sherpa {
+    ($id:literal, $name:literal, $langs:expr, $dir:literal, $sha:literal, $size:literal, $files:expr) => {
+        Model {
+            id: $id,
+            name: $name,
+            engine: "sherpa",
+            languages: $langs,
+            size_class: None,
+            main_file: None,
+            sherpa: Some($files),
+            files: &[File {
+                name: concat!($dir, ".tar.bz2"),
+                url: concat!(
+                    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/",
+                    $dir,
+                    ".tar.bz2"
+                ),
+                sha256: $sha,
+                size: $size,
+                unpack: Some($dir),
+            }],
+        }
+    };
+}
+
+/// Parakeet TDT 0.6B v3's 25 European languages.
+const PARAKEET_V3: &[&str] = &[
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
+    "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+const INT8: [&str; 3] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"];
+
 pub const CATALOGUE: &[Model] = &[
+    sherpa!(
+        "parakeet-v3",
+        "Parakeet TDT 0.6B v3 (25 European languages)",
+        PARAKEET_V3,
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+        "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
+        488251891,
+        SherpaFiles {
+            streaming: false,
+            model_type: "nemo_transducer",
+            encoder: INT8[0],
+            decoder: INT8[1],
+            joiner: INT8[2],
+            tokens: "tokens.txt",
+        }
+    ),
+    sherpa!(
+        "zipformer-kroko-en",
+        "Zipformer Kroko (English, streaming)",
+        &["en"],
+        "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06",
+        "c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834",
+        57267600,
+        SherpaFiles {
+            streaming: true,
+            model_type: "",
+            encoder: "encoder.onnx",
+            decoder: "decoder.onnx",
+            joiner: "joiner.onnx",
+            tokens: "tokens.txt",
+        }
+    ),
     Model {
         id: "moonshine-small",
         name: "Moonshine Small (English, streaming)",
@@ -103,6 +183,7 @@ pub const CATALOGUE: &[Model] = &[
         languages: &["en"],
         size_class: Some("small"),
         main_file: None,
+        sherpa: None,
         files: &[
             moonshine_file!(
                 "adapter.ort",
@@ -292,6 +373,10 @@ mod tests {
                 "moonshine" => assert!(m.size_class.is_some()),
                 "vosk" => {
                     assert!(m.files.iter().all(|f| f.unpack.is_some()) && !m.languages.is_empty())
+                }
+                "sherpa" => {
+                    assert!(m.sherpa.is_some() && m.files.iter().all(|f| f.unpack.is_some()));
+                    assert!(!m.languages.is_empty());
                 }
                 other => panic!("unknown engine {other}"),
             }

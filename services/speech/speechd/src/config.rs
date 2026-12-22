@@ -77,6 +77,12 @@ pub enum EngineSpec {
         model_dir: PathBuf,
         languages: Vec<String>,
     },
+    /// A sherpa-onnx transducer (Parakeet, Zipformer, Nemotron); from an
+    /// installed model's manifest.
+    Sherpa {
+        model: crate::sherpa::Model,
+        languages: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -243,6 +249,7 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
                 .to_owned())
         ),
         EngineSpec::Vosk { languages, .. } => format!("vosk-{}", languages.join("-")),
+        EngineSpec::Sherpa { .. } => format!("sherpa-{}", index + 1),
     });
     Ok(EngineEntry { name, spec })
 }

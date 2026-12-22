@@ -85,6 +85,18 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                     progress: None,
                 })
             }
+            EngineSpec::Sherpa { model, .. } => model.is_installed().then(|| ModelInfo {
+                id: entry.name.clone(),
+                name: installed
+                    .iter()
+                    .find(|m| m.id == entry.name)
+                    .map_or_else(|| format!("sherpa-onnx {}", entry.name), |m| m.name.clone()),
+                languages: languages(&entry.spec),
+                size: tree_size(&model.dir),
+                on_device: true,
+                state: "ready",
+                progress: None,
+            }),
         })
         .collect()
 }
@@ -161,6 +173,7 @@ mod tests {
             models: dir.clone(),
             whisper: "/w.so".into(),
             vosk: "/v.so".into(),
+            sherpa: "/s.so".into(),
             data: "/d".into(),
         };
         let list = config::parse(

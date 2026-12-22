@@ -5,7 +5,7 @@
 //! made by hand.
 //!
 //! ```toml
-//! engine = "whisper"                     # whisper or moonshine
+//! engine = "whisper"                     # whisper, moonshine, vosk or sherpa
 //! name = "Whisper Base (multilingual)"
 //! file = "ggml-base.bin"                 # whisper: the model file in the folder
 //! # size = "small"                      # moonshine: the folder is the model
@@ -30,6 +30,15 @@ struct Manifest {
     size: Option<String>,
     #[serde(default)]
     languages: Vec<String>,
+    // sherpa-onnx transducers
+    #[serde(default)]
+    streaming: bool,
+    #[serde(default)]
+    model_type: String,
+    encoder: Option<String>,
+    decoder: Option<String>,
+    joiner: Option<String>,
+    tokens: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +61,8 @@ pub fn default_dir() -> PathBuf {
     base.join("speechd/models")
 }
 
-fn read(folder: &Path) -> Result<Installed, String> {
+/// Reads one model folder (its manifest and files).
+pub fn read(folder: &Path) -> Result<Installed, String> {
     let id = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -82,6 +92,31 @@ fn read(folder: &Path) -> Result<Installed, String> {
             EngineSpec::Moonshine {
                 size,
                 model_dir: Some(folder.to_owned()),
+            }
+        }
+        "sherpa" => {
+            let need =
+                |f: &Option<String>, what: &str| f.clone().ok_or(format!("sherpa needs {what}"));
+            let model = crate::sherpa::Model {
+                dir: folder.to_owned(),
+                streaming: m.streaming,
+                model_type: m.model_type.clone(),
+                files: [
+                    need(&m.encoder, "encoder")?,
+                    need(&m.decoder, "decoder")?,
+                    need(&m.joiner, "joiner")?,
+                    need(&m.tokens, "tokens")?,
+                ],
+            };
+            if !model.is_installed() {
+                return Err(format!("{} is missing a model file", folder.display()));
+            }
+            if m.languages.is_empty() {
+                return Err("sherpa needs languages".into());
+            }
+            EngineSpec::Sherpa {
+                model,
+                languages: m.languages,
             }
         }
         "vosk" => {

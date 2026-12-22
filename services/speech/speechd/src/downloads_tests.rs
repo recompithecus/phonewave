@@ -78,6 +78,7 @@ fn model(id: &'static str, base: &str, sha256: &'static str, size: u64) -> &'sta
         languages: &[],
         size_class: None,
         main_file: Some("ggml-test.bin"),
+        sherpa: None,
         files,
     }))
 }
@@ -254,6 +255,7 @@ fn a_vosk_download_unpacks_and_installs() {
         languages: &["de"],
         size_class: None,
         main_file: None,
+        sherpa: None,
         files,
     }));
     fetch(&dir, m, &mut |_| {}).unwrap();
@@ -266,5 +268,66 @@ fn a_vosk_download_unpacks_and_installs() {
     assert!(
         matches!(&found[0].entry.spec, crate::config::EngineSpec::Vosk { languages, .. } if languages == &["de"])
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A .tar.bz2 with `entries` (path, bytes).
+fn tar_bz2_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    let mut tar = tar::Builder::new(enc);
+    for (path, bytes) in entries {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(bytes.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        tar.append_data(&mut h, path, *bytes).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn a_tar_bz2_unpacks_without_its_top_folder_and_refuses_strays() {
+    let dir = tempdir("tbz");
+    let good = dir.join("m.tar.bz2");
+    std::fs::write(
+        &good,
+        tar_bz2_of(&[("sh-x/tokens.txt", b"t"), ("sh-x/test_wavs/0.wav", b"w")]),
+    )
+    .unwrap();
+    let into = dir.join("model");
+    std::fs::create_dir_all(&into).unwrap();
+    untar_bz2(&good, "sh-x", &into).unwrap();
+    assert_eq!(std::fs::read(into.join("tokens.txt")).unwrap(), b"t");
+    assert!(into.join("test_wavs/0.wav").is_file());
+    let stray = dir.join("s.tar.bz2");
+    std::fs::write(&stray, tar_bz2_of(&[("other/x", b"x")])).unwrap();
+    assert!(untar_bz2(&stray, "sh-x", &into).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sherpa_manifest_installs_as_a_sherpa_engine() {
+    let m = crate::catalogue::find("parakeet-v3").unwrap();
+    let dir = tempdir("sherpa-manifest");
+    let folder = dir.join(m.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(MANIFEST), manifest(m)).unwrap();
+    for f in [
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
+        "tokens.txt",
+    ] {
+        std::fs::write(folder.join(f), b"x").unwrap();
+    }
+    let found = installed::scan(&dir);
+    assert_eq!(found.len(), 1, "{}", manifest(m));
+    match &found[0].entry.spec {
+        crate::config::EngineSpec::Sherpa { model, languages } => {
+            assert!(!model.streaming && model.model_type == "nemo_transducer");
+            assert_eq!(languages.len(), 25);
+        }
+        other => panic!("{other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
