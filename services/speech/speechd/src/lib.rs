@@ -14,6 +14,7 @@ pub mod forward;
 pub mod installed;
 pub mod keys;
 pub mod moonshine;
+pub mod phraser;
 pub mod pool;
 pub mod remote;
 pub mod session;

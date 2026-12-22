@@ -6,29 +6,13 @@
 //! new audio for live words.
 
 pub mod ffi;
-pub mod phraser;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::engine::{Engine, EngineError, SAMPLE_RATE, Update};
+use crate::engine::{Engine, EngineError, Update};
+use crate::phraser::{Phraser, Step, partial_gap};
 use ffi::{Model, Shim};
-use phraser::{Phraser, Step};
-
-/// New audio between two partial decodes of the open phrase, at least.
-const PARTIAL_EVERY: usize = SAMPLE_RATE as usize; // 1 s
-
-/// A partial waits for at least this many times the last decode's time
-/// of new audio, so a slow model spends at most half the CPU on partials
-/// and never falls behind the speaker.
-const PARTIAL_COST_FACTOR: u32 = 2;
-
-/// Samples of new audio before the next partial, after a decode that took
-/// `last`.
-pub fn partial_gap(last: std::time::Duration) -> usize {
-    let paced = (last * PARTIAL_COST_FACTOR).as_secs_f64() * f64::from(SAMPLE_RATE);
-    PARTIAL_EVERY.max(paced as usize)
-}
 
 /// Whisper's languages (whisper.cpp `g_lang`), for `Languages`.
 pub const LANGUAGES: &[&str] = &[
