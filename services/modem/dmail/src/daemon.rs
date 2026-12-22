@@ -26,7 +26,7 @@ use crate::qrtr::{self, Addr, Event as QrtrEvent, Lookup, Service};
 use crate::sim::{self, Pin};
 use crate::sms::store::Store;
 use crate::sms::{pdu, wms};
-use crate::{apn, data, location, modem, network, nmea, resolved, voice, xtra};
+use crate::{apn, data, location, modem, network, nm, nmea, resolved, voice, xtra};
 
 const SETUP: &str = "/usr/lib/dmail/modem-setup";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,7 +50,9 @@ const CRASH_LIMIT: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
 /// Where the kernel lists remote processors.
 const REMOTEPROC: &str = "/sys/class/remoteproc";
-const LINK: &str = "rmnet_data0";
+/// The session link. Not `rmnet*`: NetworkManager leaves links with that name
+/// to ModemManager, and makes a Generic device of any other (DESIGN.md, Mobile data).
+const LINK: &str = "cell0";
 const MUX_ID: u8 = 1;
 const ROUTE_METRIC: u32 = 10000;
 const FIRST_RETRY: Duration = Duration::from_secs(2);
@@ -73,6 +75,32 @@ pub(crate) fn log(what: impl std::fmt::Display) {
 
 fn qmi_error(what: &str) -> impl FnOnce(qmi::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
+}
+
+/// Starts the internet session's `family` half on `wds`, a client of its
+/// own, on the data mux; its handle.
+async fn start_family(
+    wds: &Client,
+    endpoint: data::Endpoint,
+    apn: &str,
+    family: u8,
+) -> Result<u32, String> {
+    data::bind_mux(wds, endpoint, MUX_ID)
+        .await
+        .map_err(qmi_error("binding the mux"))?;
+    data::bind_subscription(wds, data::SUBSCRIPTION_PRIMARY)
+        .await
+        .map_err(qmi_error("binding the subscription"))?;
+    data::set_family(wds, family)
+        .await
+        .map_err(qmi_error("IP family"))?;
+    match data::start(wds, apn, family)
+        .await
+        .map_err(qmi_error("starting"))?
+    {
+        (Ok(handle), _) => Ok(handle),
+        (Err(e), why) => Err(format!("refused: {e}, {why}")),
+    }
 }
 
 pub struct Daemon<'a> {
@@ -99,6 +127,8 @@ enum Event {
     Ims(Registration),
     /// The IPv4 routing table changed.
     Routes,
+    /// NetworkManager came on the bus, or back.
+    NetworkManager,
     Command(Command),
     ModemGone,
     Retry,
@@ -347,6 +377,7 @@ impl Daemon<'_> {
             uim: client(service::UIM)?,
             nas: client(service::NAS)?,
             wds: client(service::WDS)?,
+            wds6: client(service::WDS)?,
             wms: client(service::WMS)?,
             dpm: client(service::DPM)?,
             wda: client(service::WDA)?,
@@ -375,6 +406,7 @@ impl Daemon<'_> {
             forward(self.ex, m.uim.clone(), Event::Uim, tx.clone()),
             forward(self.ex, m.nas.clone(), Event::Nas, tx.clone()),
             forward(self.ex, m.wds.clone(), Event::Wds, tx.clone()),
+            forward(self.ex, m.wds6.clone(), Event::Wds, tx.clone()),
             forward(self.ex, m.wms.clone(), Event::Wms, tx.clone()),
             forward(self.ex, m.voice.clone(), Event::Voice, tx.clone()),
             watch,
@@ -382,6 +414,11 @@ impl Daemon<'_> {
         ];
         let ims_tx = tx.clone();
         let events = tx.clone();
+        tasks.push(watch_networkmanager(
+            self.ex,
+            self.bus.connection().clone(),
+            tx.clone(),
+        ));
         match RouteWatch::new() {
             Ok(routes) => tasks.push(watch_routes(self.ex, routes, tx)),
             Err(e) => log(format!("following routes: {e}")),
@@ -396,11 +433,15 @@ impl Daemon<'_> {
             port_ready: false,
             apn: None,
             session: None,
+            session6: None,
             retry: FIRST_RETRY,
             retry_at: None,
             refused: false,
             dns: Vec::new(),
             dns_default: None,
+            setup: None,
+            live: None,
+            bus: self.bus.connection().clone(),
             calls: Vec::new(),
             ims: Registration::Off,
             gnss: None,
@@ -463,6 +504,7 @@ impl Daemon<'_> {
                 Event::Gnss(msg) => life.on_gnss(self, msg).await,
                 Event::Ims(r) => life.on_ims(self, &mut props, r).await,
                 Event::Routes => life.follow_routes(self).await,
+                Event::NetworkManager => life.networkmanager_started(self).await,
                 Event::Command(Command::Restart(reply)) => {
                     if !life.calls.is_empty() {
                         let _ = reply.try_send(Err(Error::NotReady("a call is on".into())));
@@ -929,6 +971,35 @@ fn wait_crashed(state: &Path, cancel: &std::os::fd::OwnedFd) -> std::io::Result<
 }
 
 /// Reports changes to the routing table, for cellular DNS.
+/// Tells the core each time NetworkManager takes its bus name: at a start
+/// after dmail's, and at each restart.
+fn watch_networkmanager(
+    ex: &LocalExecutor<'static>,
+    bus: zbus::Connection,
+    tx: Sender<Event>,
+) -> Task<()> {
+    ex.spawn(async move {
+        let changes = match zbus::fdo::DBusProxy::new(&bus).await {
+            Ok(proxy) => {
+                proxy
+                    .receive_name_owner_changed_with_args(&[(0, nm::NAME)])
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let mut changes = match changes {
+            Ok(changes) => changes,
+            Err(e) => return log(format!("following NetworkManager: {e}")),
+        };
+        while let Some(change) = changes.next().await {
+            let started = change.args().is_ok_and(|a| a.new_owner().is_some());
+            if started && tx.send(Event::NetworkManager).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
 fn watch_routes(ex: &LocalExecutor<'static>, routes: RouteWatch, tx: Sender<Event>) -> Task<()> {
     ex.spawn(async move {
         loop {
@@ -948,6 +1019,8 @@ struct Modem {
     uim: Rc<Client>,
     nas: Rc<Client>,
     wds: Rc<Client>,
+    /// The data session's IPv6 half: QMI runs one IP family per client.
+    wds6: Rc<Client>,
     wms: Rc<Client>,
     dpm: Rc<Client>,
     wda: Rc<Client>,
@@ -967,16 +1040,25 @@ struct Life {
     /// The data port is open and framed; once per modem life.
     port_ready: bool,
     apn: Option<String>,
-    /// The packet data handle of the running session.
+    /// The packet data handles of the running session, IPv4 and IPv6. Either
+    /// can be missing where the network refuses that family.
     session: Option<u32>,
+    session6: Option<u32>,
     retry: Duration,
     retry_at: Option<Instant>,
     /// The network refused packet service: no retries until it attaches again.
     refused: bool,
     /// The session's DNS servers, and whether resolved sends every lookup to
     /// them (None until it was told).
-    dns: Vec<std::net::Ipv4Addr>,
+    dns: Vec<std::net::IpAddr>,
     dns_default: Option<bool>,
+    /// Who set the running session's link up.
+    setup: Option<nm::Setup>,
+    /// The running session's settings, for NetworkManager when it starts
+    /// later.
+    live: Option<data::Session>,
+    /// The system bus, for NetworkManager.
+    bus: zbus::Connection,
     /// The modem's calls.
     calls: Vec<Tracked>,
     ims: Registration,
@@ -1268,7 +1350,7 @@ impl Life {
                 if r.domain >= 2 && PS_REFUSED.contains(&r.cause) {
                     self.refused = true;
                     self.retry_at = None;
-                    if d.settings.data_enabled && self.session.is_none() {
+                    if d.settings.data_enabled && !self.connected() {
                         d.publish_data("failed");
                     }
                 }
@@ -1350,7 +1432,7 @@ impl Life {
     }
 
     async fn on_wds(&mut self, d: &Daemon<'_>, msg: Message) {
-        if msg.id != data::WDS_PACKET_SERVICE_STATUS || self.session.is_none() {
+        if msg.id != data::WDS_PACKET_SERVICE_STATUS || !self.connected() {
             return;
         }
         if let Some((data::Status::Disconnected, why)) = data::parse_status(&msg) {
@@ -1359,9 +1441,10 @@ impl Life {
             if why.client_end() {
                 return;
             }
+            // Either family ending ends the session: the other half is
+            // stopped and both start again together.
             log(format!("the network ended the data session: {why}"));
-            self.session = None;
-            self.drop_link();
+            self.end_session().await;
             d.update_data(|p| {
                 p.drops += 1;
                 p.last_failure = (format!("The network ended it: {why}"), now());
@@ -1388,7 +1471,7 @@ impl Life {
             d.publish_data("off");
             return;
         }
-        if self.session.is_some() {
+        if self.connected() {
             return;
         }
         if self.refused {
@@ -1409,20 +1492,17 @@ impl Life {
                     p.state = "connected".into();
                     p.interface = LINK.into();
                     p.apn = apn;
-                    p.address = format!("{}/{}", s.address, s.prefix);
-                    p.dns = s.dns.iter().map(ToString::to_string).collect();
-                    p.mtu = s.mtu.unwrap_or(0);
+                    p.address = s.address();
+                    p.address6 = s.address6();
+                    p.dns = s.dns().iter().map(ToString::to_string).collect();
+                    p.mtu = s.mtu().unwrap_or(0);
                     p.since = now();
                 });
-                self.dns = s.dns;
+                self.dns = s.dns();
                 self.dns_default = None;
-                if let Ok(index) = netlink::index(LINK)
-                    && let Err(e) = resolved::set_link(
-                        d.bus.connection(),
-                        index,
-                        &self.dns.iter().map(|&a| a.into()).collect::<Vec<_>>(),
-                    )
-                    .await
+                if self.setup.is_some_and(nm::Setup::by_dmail)
+                    && let Ok(index) = netlink::index(LINK)
+                    && let Err(e) = resolved::set_link(d.bus.connection(), index, &self.dns).await
                 {
                     log(format!("cellular DNS: {e}"));
                 }
@@ -1443,7 +1523,7 @@ impl Life {
 
     /// Starts a session; returns the settings the network gave it, with the
     /// MTU as set on the link.
-    async fn start_session(&mut self, d: &Daemon<'_>) -> Result<data::Settings, String> {
+    async fn start_session(&mut self, d: &Daemon<'_>) -> Result<data::Session, String> {
         let cfg = &d.device.data;
         self.open_port(d).await?;
         let apn = match &self.apn {
@@ -1467,40 +1547,135 @@ impl Life {
             )
             .map_err(net)?;
 
-        data::bind_mux(&self.m.wds, self.endpoint, MUX_ID)
-            .await
-            .map_err(qmi_error("binding the mux"))?;
-        data::bind_subscription(&self.m.wds, data::SUBSCRIPTION_PRIMARY)
-            .await
-            .map_err(qmi_error("binding the subscription"))?;
-        data::prefer_ipv4(&self.m.wds)
-            .await
-            .map_err(qmi_error("IP family"))?;
-        let started = data::start(&self.m.wds, &apn)
-            .await
-            .map_err(qmi_error("starting"))?;
-        self.session = Some(match started {
-            (Ok(handle), _) => handle,
-            (Err(e), why) => return Err(format!("refused: {e}, {why:?}")),
-        });
-        let mut s = data::settings(&self.m.wds)
-            .await
-            .map_err(qmi_error("settings"))?;
-        let mtu = s.mtu.unwrap_or(cfg.mtu_max).min(cfg.mtu_max);
-        s.mtu = Some(mtu);
+        // The link's IPv6 address is the network's, none of the kernel's.
+        self.netlink.no_ipv6_addresses(LINK).map_err(net)?;
+
+        // IPv4 and IPv6, each on its own client: a session runs when the
+        // network takes either (T-Mobile US takes both on one APN).
+        let v4 = start_family(&self.m.wds, self.endpoint, &apn, data::IPV4).await;
+        let v6 = start_family(&self.m.wds6, self.endpoint, &apn, data::IPV6).await;
+        let mut s = data::Session::default();
+        match v4 {
+            Ok(handle) => {
+                self.session = Some(handle);
+                s.v4 = Some(
+                    data::settings(&self.m.wds)
+                        .await
+                        .map_err(qmi_error("IPv4 settings"))?,
+                );
+            }
+            Err(ref e) => log(format!("data session, IPv4: {e}")),
+        }
+        match v6 {
+            Ok(handle) => {
+                self.session6 = Some(handle);
+                s.v6 = Some(
+                    data::settings6(&self.m.wds6)
+                        .await
+                        .map_err(qmi_error("IPv6 settings"))?,
+                );
+            }
+            Err(ref e) => log(format!("data session, IPv6: {e}")),
+        }
+        if let (Err(e4), Err(e6)) = (&v4, &v6) {
+            return Err(format!("IPv4 {e4}; IPv6 {e6}"));
+        }
+
+        let mtu = s.mtu().unwrap_or(cfg.mtu_max).min(cfg.mtu_max);
         self.netlink.set_up(LINK, Some(mtu)).map_err(net)?;
-        self.netlink
-            .add_address(LINK, s.address, s.prefix)
-            .map_err(net)?;
-        self.netlink
-            .add_default_route(LINK, ROUTE_METRIC)
-            .map_err(net)?;
-        let dns: Vec<_> = s.dns.iter().map(ToString::to_string).collect();
+        if let Some(v4) = &mut s.v4 {
+            v4.mtu = Some(mtu);
+        }
+        if let Some(v6) = &mut s.v6 {
+            v6.mtu = Some(mtu);
+        }
+        let setup = self.hand_over(&s).await;
+        self.setup = Some(setup);
+        self.live = Some(s.clone());
+        if setup.by_dmail() {
+            self.set_addresses(&s).map_err(net)?;
+        }
+        let dns: Vec<_> = s.dns().iter().map(ToString::to_string).collect();
         log(format!(
-            "data session up on {apn:?}, mtu {mtu}, dns {}",
+            "data session up on {apn:?} ({setup:?} sets {LINK} up): {}, mtu {mtu}, dns {}",
+            [
+                s.v4.as_ref().map(|v| v.address.to_string()),
+                s.v6.as_ref().map(|v| v.address.to_string())
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
             dns.join(" ")
         ));
         Ok(s)
+    }
+
+    /// Hands the link to NetworkManager if it runs; returns who sets it up.
+    /// A profile NetworkManager could not apply goes again.
+    async fn hand_over(&self, s: &data::Session) -> nm::Setup {
+        if !nm::running(&self.bus).await {
+            return nm::Setup::choose(None);
+        }
+        let handed = nm::hand_over(&self.bus, LINK, &nm::profile(LINK, s)).await;
+        if let Err(e) = &handed {
+            log(format!("NetworkManager: {e}; dmail sets {LINK} up itself"));
+            if let Err(e) = nm::take_back(&self.bus).await {
+                log(format!("NetworkManager: {e}"));
+            }
+        }
+        nm::Setup::choose(Some(&handed))
+    }
+
+    /// The session's addresses and default routes, where dmail sets them.
+    /// Ones the link still has are kept: NetworkManager may leave them when
+    /// it fails to take a running session.
+    fn set_addresses(&self, s: &data::Session) -> std::io::Result<()> {
+        let kept = |r: std::io::Result<()>| match r {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            r => r,
+        };
+        if let Some(v4) = &s.v4 {
+            kept(self.netlink.add_address(LINK, v4.address, v4.prefix))?;
+            kept(self.netlink.add_default_route(LINK, ROUTE_METRIC))?;
+        }
+        if let Some(v6) = &s.v6 {
+            kept(self.netlink.add_address6(LINK, v6.address, v6.prefix))?;
+            kept(self.netlink.add_default_route6(LINK, ROUTE_METRIC))?;
+        }
+        Ok(())
+    }
+
+    /// NetworkManager came on the bus, or back: it gets the running session,
+    /// so the link is metered without waiting for the next one. Where it
+    /// does not take it, dmail sets the link up (again) itself.
+    async fn networkmanager_started(&mut self, d: &Daemon<'_>) {
+        if !nm::Setup::hand_over_when_started(self.setup) {
+            return;
+        }
+        let Some(s) = self.live.clone() else {
+            return;
+        };
+        let before = self.setup;
+        let setup = self.hand_over(&s).await;
+        self.setup = Some(setup);
+        self.dns_default = None;
+        if setup.by_dmail() {
+            if let Err(e) = self.set_addresses(&s) {
+                log(format!("{LINK}: {e}"));
+            }
+            if let Ok(index) = netlink::index(LINK)
+                && let Err(e) = resolved::set_link(d.bus.connection(), index, &self.dns).await
+            {
+                log(format!("cellular DNS: {e}"));
+            }
+            self.follow_routes(d).await;
+        }
+        if before != Some(setup) {
+            log(format!(
+                "NetworkManager started: {setup:?} sets {LINK} up now"
+            ));
+        }
     }
 
     /// Opens and frames the data port, once per modem life; the data session
@@ -1533,7 +1708,11 @@ impl Life {
     /// while the session's default route is the best one, so lookups on
     /// Wi-Fi never wake the modem.
     async fn follow_routes(&mut self, d: &Daemon<'_>) {
-        if self.session.is_none() || self.dns.is_empty() {
+        // NetworkManager marks the DNS default by dns-priority itself.
+        if !self.setup.is_some_and(nm::Setup::by_dmail) {
+            return;
+        }
+        if !self.connected() || self.dns.is_empty() {
             return;
         }
         let Ok(index) = netlink::index(LINK) else {
@@ -1593,14 +1772,30 @@ impl Life {
     /// Stops the session, if there is one, and removes the link.
     async fn end_session(&mut self) {
         self.retry_at = None;
+        self.live = None;
         self.dns.clear();
         self.dns_default = None;
+        if self.setup.take() == Some(nm::Setup::NetworkManager)
+            && let Err(e) = nm::take_back(&self.bus).await
+        {
+            log(format!("NetworkManager: {e}"));
+        }
         if let Some(handle) = self.session.take()
             && let Err(e) = data::stop(&self.m.wds, handle).await
         {
             log(format!("stopping the data session: {e}"));
         }
+        if let Some(handle) = self.session6.take()
+            && let Err(e) = data::stop(&self.m.wds6, handle).await
+        {
+            log(format!("stopping the data session's IPv6: {e}"));
+        }
         self.drop_link();
+    }
+
+    /// A data session runs, in either family or both.
+    fn connected(&self) -> bool {
+        self.session.is_some() || self.session6.is_some()
     }
 
     fn drop_link(&self) {
