@@ -85,7 +85,7 @@ the sensor island's SPI pins (gpio192 to 195): Linux must never take them,
 or the ADSP finds no IMU until the next boot.
 
 DNS: systemd-resolved, so that dmail can give it the carrier's servers for
-`rmnet_data0`; without it, cellular has no DNS, since NetworkManager's
+`cell0`; without it, cellular has no DNS, since NetworkManager's
 resolv.conf holds Wi-Fi's servers only. The image links `/etc/resolv.conf`
 to resolved's stub and turns LLMNR and mDNS off.
 
