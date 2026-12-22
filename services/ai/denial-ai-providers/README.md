@@ -61,3 +61,15 @@ instead of turning them into `None`. Context names are `password-field`
 for `speech` and `markup-redact` for `ocr`. When there is no ready route,
 the first eligible metered or cooling route can still run. A soft retry
 never overrides a hard skip.
+
+`secrets::SecretService.resolve(key, window)` is a blocking adapter for a
+worker thread. Keep a successful value in request memory and return
+`Access::Ready` to the planner. On failure return `error.access()`. No
+window means no Unlock call. The adapter searches the default collection
+only and rejects ambiguous matches. The session uses the Secret Service
+plain algorithm on the user's session bus, as speechd does.
+
+Run `bash tests/isolated.sh target/debug/deps/keyring-<hash>` after a test
+build. The fixture creates a private bus and data folder, then dismisses
+the unlock request. GNOME Keyring 50.0 receives the `Prompt` window ID but
+sends an empty `caller-window` on to the prompter. Use generic wording.

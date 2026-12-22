@@ -1,11 +1,12 @@
-//! Policy only. Engines, network state and Secret Service access belong to callers.
+//! Shared policy, runtime state and Secret Service access.
 mod config;
 mod policy;
+pub mod secrets;
 mod state;
 
 pub use config::{Capability, Context, Endpoint, Reach, Registry, Route, Runtime, SecretRef};
 pub use policy::{Access, Network, Request};
-pub use state::{Failure, Fit, Plan, Skip, Health, History, Record, Service};
+pub use state::{Failure, Fit, Health, History, Plan, Record, Service, Skip};
 
 #[cfg(test)]
 mod tests;
