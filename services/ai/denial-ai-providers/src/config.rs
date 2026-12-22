@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    fs, io,
     path::PathBuf,
 };
 use url::{Host, Url};
@@ -76,46 +76,16 @@ impl Route {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    version: u8,
-    #[serde(default)]
-    provider: Vec<Provider>,
-    #[serde(default)]
-    capability: BTreeMap<Capability, Task>,
+use crate::doc::{self, Doc, Entry, Provider};
+fn parse_word<T: serde::de::DeserializeOwned>(word: &str) -> io::Result<T> {
+    T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(word))
+        .map_err(|_| invalid())
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Provider {
-    id: String,
-    name: Option<String>,
-    kind: String,
-    runtime: Option<Runtime>,
-    base_url: Option<String>,
-    key: Option<String>,
-    reach: Option<Reach>,
-    skip_on_metered: Option<bool>,
-    #[serde(default)]
-    offers: BTreeMap<Capability, Vec<String>>,
-}
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Task {
+struct Limits {
     ceiling: Option<Reach>,
-    #[serde(default)]
     contexts: BTreeMap<Context, Reach>,
-    routes: Option<Vec<Entry>>,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    provider: String,
-    model: String,
-    timeout_ms: Option<u64>,
-}
-
-fn invalid() -> io::Error {
+pub(crate) fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid ai-providers.toml")
 }
 fn identifier(s: &str) -> bool {
@@ -157,10 +127,12 @@ impl Provider {
         {
             return Err(invalid());
         }
-        match (self.kind.as_str(), self.runtime, self.base_url.as_deref()) {
+        let runtime = self.runtime.as_deref().map(parse_word).transpose()?;
+        let declared = self.reach.as_deref().map(parse_word).transpose()?;
+        match (self.kind.as_str(), runtime, self.base_url.as_deref()) {
             ("on-device", Some(rt), None)
                 if self.key.is_none()
-                    && self.reach.unwrap_or(Reach::Phone) == Reach::Phone
+                    && declared.unwrap_or(Reach::Phone) == Reach::Phone
                     && matches!(
                         (self.id.as_str(), rt),
                         ("phone-cpu", Runtime::Cpu) | ("phone-npu", Runtime::Npu)
@@ -173,7 +145,7 @@ impl Provider {
             {
                 let url = Url::parse(base).map_err(|_| invalid())?;
                 let minimum = classify(&url);
-                let reach = self.reach.unwrap_or(minimum);
+                let reach = declared.unwrap_or(minimum);
                 if reach < minimum
                     || !matches!(url.scheme(), "http" | "https")
                     || !url.username().is_empty()
@@ -198,30 +170,22 @@ impl Provider {
 
 pub struct Registry {
     pub(crate) dir: PathBuf,
-    tasks: BTreeMap<Capability, Task>,
+    tasks: BTreeMap<Capability, Limits>,
     routes: BTreeMap<Capability, Vec<Route>>,
 }
 impl Registry {
     /// Only a missing file permits the legacy loader. Never silently discard bad policy.
     pub fn load() -> io::Result<Option<Self>> {
-        let var = |k| {
-            env::var_os(k)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let base = var("XDG_CONFIG_HOME")
-            .or_else(|| var("HOME").map(|h| h.join(".config")))
-            .ok_or_else(invalid)?;
-        let text = match fs::read_to_string(base.join("denial/ai-providers.toml")) {
+        let text = match fs::read_to_string(doc::path().ok_or_else(invalid)?) {
             Ok(s) => s,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        Self::parse(&text, var("XDG_RUNTIME_DIR").ok_or_else(invalid)?).map(Some)
+        Self::parse(&text, doc::runtime().ok_or_else(invalid)?).map(Some)
     }
     pub fn parse(text: &str, runtime_dir: PathBuf) -> io::Result<Self> {
         // Parser diagnostics can include the offending line, including a pasted key.
-        let File {
+        let Doc {
             version,
             mut provider,
             mut capability,
@@ -235,7 +199,13 @@ impl Registry {
                     id: id.into(),
                     name: None,
                     kind: "on-device".into(),
-                    runtime: Some(rt),
+                    runtime: Some(
+                        match rt {
+                            Runtime::Cpu => "cpu",
+                            Runtime::Npu => "npu",
+                        }
+                        .into(),
+                    ),
                     base_url: None,
                     key: None,
                     reach: None,
@@ -250,28 +220,38 @@ impl Registry {
                 return Err(invalid());
             }
             for task in p.offers.keys() {
-                capability.entry(*task).or_default();
+                capability.entry(task.clone()).or_default();
             }
         }
         let mut routes = BTreeMap::new();
-        for (&task, spec) in &mut capability {
-            if spec.contexts.keys().any(|c| c.task() != task) {
-                return Err(invalid());
+        let mut tasks = BTreeMap::new();
+        for (word, spec) in &mut capability {
+            let task: Capability = parse_word(word)?;
+            let mut contexts = BTreeMap::new();
+            for (name, limit) in &spec.contexts {
+                let context: Context = parse_word(name)?;
+                if context.task() != task {
+                    return Err(invalid());
+                }
+                contexts.insert(context, parse_word(limit)?);
             }
+            tasks.insert(
+                task,
+                Limits {
+                    ceiling: spec.ceiling.as_deref().map(parse_word).transpose()?,
+                    contexts,
+                },
+            );
             let suggested = spec.routes.is_none();
             let entries = spec.routes.take().unwrap_or_else(|| {
                 provider
                     .iter()
                     .flat_map(|p| {
-                        p.offers
-                            .get(&task)
-                            .into_iter()
-                            .flatten()
-                            .map(|model| Entry {
-                                provider: p.id.clone(),
-                                model: model.clone(),
-                                timeout_ms: None,
-                            })
+                        p.offers.get(word).into_iter().flatten().map(|model| Entry {
+                            provider: p.id.clone(),
+                            model: model.clone(),
+                            timeout_ms: None,
+                        })
                     })
                     .collect()
             });
@@ -317,7 +297,7 @@ impl Registry {
         }
         Ok(Self {
             dir: runtime_dir.join("denial-ai"),
-            tasks: capability,
+            tasks,
             routes,
         })
     }

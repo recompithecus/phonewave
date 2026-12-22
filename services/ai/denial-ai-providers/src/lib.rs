@@ -1,5 +1,6 @@
 //! Shared policy, runtime state and Secret Service access.
 mod config;
+pub mod doc;
 mod policy;
 pub mod secrets;
 pub mod session;

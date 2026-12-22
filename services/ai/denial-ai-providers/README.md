@@ -69,6 +69,11 @@ window means no Unlock call. The adapter searches the default collection
 only and rejects ambiguous matches. Readers and writers use `session::Session`
 with `dh-ietf1024-sha256-aes128-cbc-pkcs7`. There is no plain fallback.
 
+Use `doc::Doc::load` and `Doc::save` to edit the policy. Save validates the
+policy, then replaces the file atomically with mode 0600. Unknown fields
+stop the save. An unchanged document retains comments. An edit rewrites
+the TOML and removes comments.
+
 Run `bash tests/isolated.sh target/debug/deps/keyring-<hash>` after a test
 build. The fixture creates a private bus and data folder, then dismisses
 the unlock request. GNOME Keyring 50.0 receives the `Prompt` window ID but
