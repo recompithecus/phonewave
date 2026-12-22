@@ -1,0 +1,10 @@
+[Unit]
+Description=Dictation for Denial (speech to text)
+After=pipewire.service
+
+[Service]
+Type=dbus
+BusName=org.denialwm.Speech
+ExecStart=/usr/bin/speechd
+Restart=on-failure
+RestartSec=2
