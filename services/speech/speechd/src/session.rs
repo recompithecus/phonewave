@@ -233,33 +233,129 @@ pub fn run(
         held: Vec::new(),
         held_engine: String::new(),
     };
-    // The mic opens first and records while the engine loads (Parakeet
-    // takes 1.3-1.5 s): the user speaks right after the tap, and those
-    // words wait in the channel instead of being lost.
+    // The mic opens first and runs while the engine loads (Parakeet takes
+    // 1.3-1.5 s): the waveform moves at once, the words said right after
+    // the tap are kept, and a Stop or Cancel during the load is honoured.
     let (tx, rx) = channel();
     let guard = match source.open(tx) {
         Ok(guard) => guard,
         Err(why) => {
-            (run.emit)(Out::Error {
-                code: "mic-unavailable".into(),
-                message: why,
-            });
-            close(&mut run, End::Abort("error"));
+            // Say what blocks most: no engine at all, else the mic.
+            let end = match run.chain.begin() {
+                Err(all) => End::Failed(all),
+                Ok(_) => {
+                    (run.emit)(Out::Error {
+                        code: "mic-unavailable".into(),
+                        message: why,
+                    });
+                    End::Abort("error")
+                }
+            };
+            close(&mut run, end);
             return run.chain;
         }
     };
-    let end = match run.chain.begin() {
+    let mut levels = Levels::default();
+    let loaded = load(&mut run, &rx, &control, &mut levels);
+    let end = match loaded.begun {
         Err(all) => {
             drop(guard);
             End::Failed(all)
         }
         Ok(events) => {
             run.send(events);
-            listen(&mut run, rx, guard, &control, options)
+            let pushed = run.chain.push(&loaded.audio);
+            match (run.step(pushed), loaded.ended) {
+                (Some(end), _) => end,
+                (None, Some(why)) => {
+                    drop(guard);
+                    (run.emit)(Out::Error {
+                        code: "mic-unavailable".into(),
+                        message: why,
+                    });
+                    End::Finish("error")
+                }
+                (None, None) => {
+                    listen(&mut run, rx, guard, &control, options, levels, loaded.asked)
+                }
+            }
         }
     };
     close(&mut run, end);
     run.chain
+}
+
+/// Waveform bars: one Level per 60 ms of audio.
+#[derive(Default)]
+struct Levels {
+    window: Vec<f32>,
+}
+
+impl Levels {
+    fn feed(&mut self, samples: &[f32], emit: &mut dyn FnMut(Out)) {
+        for chunk in samples.chunks(LEVEL_WINDOW) {
+            self.window.extend_from_slice(chunk);
+            if self.window.len() >= LEVEL_WINDOW {
+                emit(Out::Level(level(&self.window)));
+                self.window.clear();
+            }
+        }
+    }
+}
+
+struct Loaded {
+    begun: Result<Vec<Event>, AllFailed>,
+    /// The audio heard while the engine loaded.
+    audio: Vec<f32>,
+    /// A Stop or Cancel that came during the load.
+    asked: Option<Control>,
+    /// The mic went away during the load.
+    ended: Option<String>,
+}
+
+/// Loads the engine on its own thread while this one keeps the mic: levels
+/// go out, audio is kept, a Stop or Cancel is noted for afterwards.
+fn load(
+    run: &mut Run,
+    rx: &Receiver<Captured>,
+    control: &Receiver<Control>,
+    levels: &mut Levels,
+) -> Loaded {
+    let mut chain = std::mem::replace(&mut run.chain, Chain::new(Vec::new()));
+    let mut audio = Vec::new();
+    let mut asked = None;
+    let mut ended = None;
+    let (begun, chain) = std::thread::scope(|s| {
+        let loader = s.spawn(move || {
+            let begun = chain.begin();
+            (begun, chain)
+        });
+        while !loader.is_finished() {
+            if asked.is_none() {
+                match control.try_recv() {
+                    Ok(c) => asked = Some(c),
+                    Err(TryRecvError::Disconnected) => asked = Some(Control::Stop),
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            match rx.recv_timeout(TICK) {
+                Ok(Captured::Audio(samples)) => {
+                    levels.feed(&samples, &mut *run.emit);
+                    audio.extend_from_slice(&samples);
+                }
+                Ok(Captured::Ended(why)) => ended = Some(why),
+                Err(_) => {}
+            }
+        }
+        loader.join().expect("the engine loader panicked")
+    });
+    run.chain = chain;
+    Loaded {
+        begun,
+        audio,
+        asked,
+        ended,
+    }
 }
 
 fn listen(
@@ -268,26 +364,26 @@ fn listen(
     guard: Box<dyn crate::capture::Guard>,
     control: &Receiver<Control>,
     options: Options,
+    mut levels: Levels,
+    asked: Option<Control>,
 ) -> End {
     (run.emit)(Out::State("listening"));
     run.last_words = Instant::now();
     let mut last_poll = Instant::now();
-    let mut window: Vec<f32> = Vec::with_capacity(LEVEL_WINDOW);
+    let mut asked = asked;
     let end = loop {
-        match control.try_recv() {
+        let next = match asked.take() {
+            Some(c) => Ok(c),
+            None => control.try_recv(),
+        };
+        match next {
             Ok(Control::Stop) | Err(TryRecvError::Disconnected) => break End::Finish("stopped"),
             Ok(Control::Cancel) => break End::Cancel,
             Err(TryRecvError::Empty) => {}
         }
         match rx.recv_timeout(TICK) {
             Ok(Captured::Audio(samples)) => {
-                for chunk in samples.chunks(LEVEL_WINDOW) {
-                    window.extend_from_slice(chunk);
-                    if window.len() >= LEVEL_WINDOW {
-                        (run.emit)(Out::Level(level(&window)));
-                        window.clear();
-                    }
-                }
+                levels.feed(&samples, &mut *run.emit);
                 if heard_voice(run.chain.streaming(), &samples) {
                     run.last_words = Instant::now();
                 }

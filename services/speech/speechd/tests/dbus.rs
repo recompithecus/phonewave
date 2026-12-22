@@ -92,6 +92,8 @@ fn start_without_a_model_reports_no_model_then_stops() {
             .env("SPEECHD_DATA_DIR", &config)
             .env("SPEECHD_MOONSHINE_LIB", "/nonexistent/libmoonshine.so")
             .env("SPEECHD_MODELS", "/nonexistent")
+            // No mic either (as in a build sandbox): no-model still comes first.
+            .env("SPEECHD_PW_RECORD", "/nonexistent/pw-record")
             .spawn()
             .unwrap(),
     );

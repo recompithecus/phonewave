@@ -386,3 +386,34 @@ fn words_spoken_while_the_model_loads_are_kept() {
     );
     assert_eq!(stopped(&outs), Some("stopped"));
 }
+
+#[test]
+fn the_waveform_moves_while_the_model_loads() {
+    let source = Script::new(vec![vec![0.1; 960], vec![0.1; 960]]);
+    let fake = Fake::new("slow", FailAt::Never);
+    let chain = Chain::new(vec![Entry {
+        label: "slow".into(),
+        engine: Box::new(SlowStart(fake, Duration::from_millis(200))),
+    }]);
+    let (tx, rx) = mpsc::channel();
+    let mut outs = Vec::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            let _ = tx.send(Control::Stop);
+        });
+        run(chain, &source, rx, quick(), &mut |o| outs.push(o));
+    });
+    let first_level = outs
+        .iter()
+        .position(|o| matches!(o, Out::Level(_)))
+        .unwrap();
+    let listening = outs
+        .iter()
+        .position(|o| *o == Out::State("listening"))
+        .unwrap();
+    assert!(
+        first_level < listening,
+        "levels flow during the load: {outs:?}"
+    );
+}
