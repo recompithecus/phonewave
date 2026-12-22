@@ -85,12 +85,15 @@ pub fn models(paths: &Paths, list: &[EngineEntry], installed: &[Installed]) -> V
                     progress: None,
                 })
             }
+            EngineSpec::Folder { .. } => None,
             EngineSpec::Sherpa { model, .. } => model.is_installed().then(|| ModelInfo {
                 id: entry.name.clone(),
                 name: installed
                     .iter()
                     .find(|m| m.id == entry.name)
-                    .map_or_else(|| format!("sherpa-onnx {}", entry.name), |m| m.name.clone()),
+                    .map(|m| m.name.clone())
+                    .or_else(|| crate::catalogue::find(&entry.name).map(|m| m.name.to_owned()))
+                    .unwrap_or_else(|| format!("sherpa-onnx {}", entry.name)),
                 languages: languages(&entry.spec),
                 size: tree_size(&model.dir),
                 on_device: true,

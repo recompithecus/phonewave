@@ -206,7 +206,10 @@ impl SherpaOnline {
         // Some models end an utterance with the next one's first mark
         // (". Fail again"); a phrase never starts with punctuation.
         let text = self.stream()?.text();
-        let text = text.trim_start_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace()).trim_end().to_owned();
+        let text = text
+            .trim_start_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+            .trim_end()
+            .to_owned();
         self.stream()?.reset();
         self.last_partial.clear();
         if !text.is_empty() {

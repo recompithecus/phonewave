@@ -107,3 +107,40 @@ fn a_whisper_entry_names_itself_after_its_file() {
         }
     );
 }
+
+#[test]
+fn the_first_existing_engines_file_wins() {
+    let dir = std::env::temp_dir().join(format!("speechd-search-{}", std::process::id()));
+    let sys = dir.join("etc/speechd/engines.toml");
+    std::fs::create_dir_all(sys.parent().unwrap()).unwrap();
+    std::fs::write(&sys, "[[engine]]\ntype = \"moonshine\"\nsize = \"small\"\n").unwrap();
+    let user = dir.join("home/speechd/engines.toml");
+    let src = Source::EnginesToml(vec![user.clone(), sys.clone()]);
+    assert_eq!(
+        src.engines().unwrap()[0].name,
+        "moonshine-small",
+        "the system file serves when the user has none"
+    );
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[[engine]]\ntype = \"moonshine\"\n").unwrap();
+    assert_eq!(
+        src.engines().unwrap()[0].name,
+        "moonshine-medium",
+        "the user's file wins"
+    );
+    let none = Source::EnginesToml(vec![dir.join("a"), dir.join("b")]);
+    assert_eq!(none.engines().unwrap(), default_list());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_model_entry_names_itself_after_its_folder() {
+    let list =
+        parse("[[engine]]\ntype = \"model\"\nmodel_dir = \"/nix/store/x/parakeet-v3\"").unwrap();
+    assert_eq!(list[0].name, "parakeet-v3");
+    assert!(
+        parse("[[engine]]\ntype = \"model\"")
+            .unwrap_err()
+            .contains("model_dir")
+    );
+}

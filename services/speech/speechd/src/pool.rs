@@ -128,6 +128,11 @@ impl Pool {
                 self.paths.vosk.clone(),
                 model_dir.clone(),
             )),
+            // Unresolved folders never reach the pool (`stack::combined`).
+            EngineSpec::Folder { dir } => Box::new(crate::engine::Missing(format!(
+                "{}: not a model folder",
+                dir.display()
+            ))),
             EngineSpec::Sherpa { model, .. } if model.streaming => Box::new(SherpaOnline::new(
                 entry.name.clone(),
                 self.paths.sherpa.clone(),

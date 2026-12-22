@@ -124,6 +124,31 @@ pub trait Engine: Send {
     fn cancel(&mut self);
 }
 
+/// An engine that cannot run; it fails at `begin` with `no-model`.
+pub struct Missing(pub String);
+
+impl Engine for Missing {
+    fn name(&self) -> &str {
+        "missing"
+    }
+    fn streaming(&self) -> bool {
+        false
+    }
+    fn begin(&mut self) -> Result<(), EngineError> {
+        Err(EngineError::NoModel(self.0.clone()))
+    }
+    fn push_audio(&mut self, _: &[f32]) -> Result<(), EngineError> {
+        Err(EngineError::NoModel(self.0.clone()))
+    }
+    fn poll(&mut self) -> Result<Vec<Update>, EngineError> {
+        Err(EngineError::NoModel(self.0.clone()))
+    }
+    fn finish(&mut self) -> Result<Vec<Update>, EngineError> {
+        Err(EngineError::NoModel(self.0.clone()))
+    }
+    fn cancel(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

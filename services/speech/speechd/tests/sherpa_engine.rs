@@ -89,7 +89,11 @@ fn moonshine_then_sherpa_in_one_process() {
     let heard: Vec<_> = moon.finish().unwrap();
     assert!(!heard.is_empty(), "moonshine heard nothing");
     let dir = models.split(',').next().unwrap();
-    let EngineSpec::Sherpa { model, .. } = speechd::installed::read(&PathBuf::from(dir)).unwrap().entry.spec else {
+    let EngineSpec::Sherpa { model, .. } = speechd::installed::read(&PathBuf::from(dir))
+        .unwrap()
+        .entry
+        .spec
+    else {
         panic!("{dir}: not sherpa")
     };
     let mut s: Box<dyn Engine> = if model.streaming {

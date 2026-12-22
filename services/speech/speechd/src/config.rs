@@ -77,6 +77,10 @@ pub enum EngineSpec {
         model_dir: PathBuf,
         languages: Vec<String>,
     },
+    /// A model folder with its own `model.toml` (as `installed.rs` reads):
+    /// the system ships its default models this way. The stack resolves it
+    /// into the folder's engine.
+    Folder { dir: PathBuf },
     /// A sherpa-onnx transducer (Parakeet, Zipformer, Nemotron); from an
     /// installed model's manifest.
     Sherpa {
@@ -122,20 +126,24 @@ pub const DEFAULT_REMOTE_TIMEOUT_MS: u64 = 8000;
 /// The rest of speechd only calls `Source::engines`.
 #[derive(Clone, Debug)]
 pub enum Source {
-    /// speechd's own `engines.toml`; a missing file gives `default_list`.
-    EnginesToml(PathBuf),
+    /// The first `engines.toml` that exists, in order (the user's, then the
+    /// system's); none gives `default_list`.
+    EnginesToml(Vec<PathBuf>),
 }
 
 impl Source {
     /// The source speechd uses when nothing else is configured.
     pub fn from_env() -> Self {
-        Self::EnginesToml(default_path())
+        Self::EnginesToml(search_path())
     }
 
     /// The engine stack in fallback order, read fresh at every Start.
     pub fn engines(&self) -> Result<Vec<EngineEntry>, String> {
         match self {
-            Self::EnginesToml(path) => load(path),
+            Self::EnginesToml(paths) => match paths.iter().find(|p| p.exists()) {
+                Some(path) => load(path),
+                None => Ok(default_list()),
+            },
         }
     }
 }
@@ -146,6 +154,22 @@ pub fn default_path() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     base.join("speechd/engines.toml")
+}
+
+/// The user's `engines.toml`, then one in each `XDG_CONFIG_DIRS` folder
+/// (`/etc/xdg` when unset), where the system can set the stack.
+pub fn search_path() -> Vec<PathBuf> {
+    let dirs = std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|d| !d.is_empty());
+    let dirs = dirs.unwrap_or_else(|| "/etc/xdg".into());
+    let mut out = vec![default_path()];
+    out.extend(
+        dirs.split(':')
+            .filter(|d| !d.is_empty())
+            .map(|d| PathBuf::from(d).join("speechd/engines.toml")),
+    );
+    out
 }
 
 pub fn default_list() -> Vec<EngineEntry> {
@@ -224,6 +248,11 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
                 languages: raw.languages.unwrap_or_default(),
             }
         }
+        "model" => EngineSpec::Folder {
+            dir: raw
+                .model_dir
+                .ok_or_else(|| at("model needs model_dir (a folder with model.toml)"))?,
+        },
         "vosk" => {
             let model_dir = raw.model_dir.ok_or_else(|| at("vosk needs model_dir"))?;
             let languages = raw.languages.ok_or_else(|| at("vosk needs languages"))?;
@@ -234,7 +263,7 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
         }
         other => {
             return Err(at(&format!(
-                "unknown type {other:?} (moonshine, remote, whisper, vosk)"
+                "unknown type {other:?} (moonshine, remote, whisper, vosk, model)"
             )));
         }
     };
@@ -250,6 +279,9 @@ fn entry(index: usize, raw: RawEntry) -> Result<EngineEntry, String> {
         ),
         EngineSpec::Vosk { languages, .. } => format!("vosk-{}", languages.join("-")),
         EngineSpec::Sherpa { .. } => format!("sherpa-{}", index + 1),
+        EngineSpec::Folder { dir } => dir.file_name().map_or(format!("model-{}", index + 1), |n| {
+            n.to_string_lossy().into_owned()
+        }),
     });
     Ok(EngineEntry { name, spec })
 }

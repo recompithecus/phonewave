@@ -45,7 +45,13 @@ a D-Bus activation file in
 
 ## Engines
 
-`~/.config/speechd/engines.toml` lists engines in fallback order. Any
+`~/.config/speechd/engines.toml` lists engines in fallback order. Without
+it, speechd reads `speechd/engines.toml` in each `XDG_CONFIG_DIRS` folder
+(`/etc/xdg` when unset), where the system sets the stack; without either,
+the stack is Moonshine Medium. `type = "model"` with `model_dir` names a
+folder that holds its own `model.toml` (how the system ships its default
+models).
+ Any
 number, the same type more than once. speechd reads it at every `Start`.
 Without the file the stack is Moonshine Medium on the CPU.
 
