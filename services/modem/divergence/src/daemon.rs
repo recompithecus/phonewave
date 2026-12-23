@@ -18,6 +18,7 @@ use crate::bus::{self, Handle, lock};
 use crate::calendar::SystemZone;
 use crate::dmail::{self, Link};
 use crate::enforce::{self, PendingCut};
+use crate::guard::State;
 use crate::names::DAEMON;
 use crate::sysfs;
 
@@ -56,7 +57,8 @@ pub async fn run(
     let main = async {
         let mut saved = Instant::now();
         let mut pending: Option<PendingCut> = None;
-        let mut state = lock(&shared).state();
+        // The state is known once dmail has named the SIM.
+        let mut state: Option<State> = None;
         loop {
             let live = !lock(&shared).link.interface.is_empty();
             let wait = enforce::tick(&shared);
@@ -90,10 +92,20 @@ pub async fn run(
                 }
             }
             enforce::check(&conn, &shared, &mut pending).await;
-            let now = lock(&shared).state();
-            if now != state {
-                eprintln!("{DAEMON}: state {} -> {}", state.as_str(), now.as_str());
-                state = now;
+            let (sim, now) = {
+                let s = lock(&shared);
+                (s.link.sim.clone(), s.state())
+            };
+            match state {
+                _ if sim.is_empty() => {}
+                None => eprintln!("{DAEMON}: state {}", now.as_str()),
+                Some(old) if old != now => {
+                    eprintln!("{DAEMON}: state {} -> {}", old.as_str(), now.as_str())
+                }
+                Some(_) => {}
+            }
+            if !sim.is_empty() {
+                state = Some(now);
             }
             if let Err(e) = bus::publish(&conn, &shared).await {
                 eprintln!("{DAEMON}: publishing: {e}");
