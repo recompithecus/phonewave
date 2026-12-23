@@ -7,6 +7,8 @@ pub mod calendar;
 pub mod cycle;
 pub mod daemon;
 pub mod dmail;
+pub mod enforce;
+pub mod guard;
 pub mod meter;
 pub mod names;
 pub mod polkit;

@@ -2,8 +2,9 @@
 //! use, read live, with PropertiesChanged when they change. Sizes are bytes,
 //! times Unix seconds; a cycle runs from `CycleStart` up to `CycleEnd`.
 //!
-//! Slice 2 (warning and limit) adds `Warning`, `Limit`, `State`, their
-//! setters, `Resume` and two signals; adding members keeps clients working.
+//! The warning and the limit are the SIM's: `WarningBytes`, `LimitBytes`,
+//! `State`, their setters, `AddToLimit`, `OverrideCycle` and two signals
+//! for the notifier. The daemon acts on them (`daemon.rs`).
 
 use std::io;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use crate::book::{Book, CycleUse, KEEP_CYCLES};
 use crate::calendar::{SystemZone, Zone};
 use crate::cycle::CycleDay;
 use crate::dmail::Link;
+use crate::guard::{Guard, Limits, State};
 use crate::names::{BUS_NAME, PATH};
 use crate::{polkit, store, sysfs};
 
@@ -38,6 +40,8 @@ pub struct Shared {
     pub link: Link,
     /// The book changed since the last save.
     pub dirty: bool,
+    /// The fastest the link went, bytes per second, since the start.
+    pub peak: u64,
     dir: PathBuf,
     published: Option<Snapshot>,
 }
@@ -54,6 +58,8 @@ struct Snapshot {
     cycle_day: u8,
     used: (u64, u64),
     total: u64,
+    limits: Limits,
+    state: &'static str,
 }
 
 impl Shared {
@@ -62,6 +68,7 @@ impl Shared {
             book,
             link: Link::default(),
             dirty: false,
+            peak: 0,
             dir,
             published: None,
         }
@@ -71,6 +78,12 @@ impl Shared {
     pub fn usage(&self) -> CycleUse {
         self.book
             .usage(&self.link.sim, sysfs::wall_clock(), &SystemZone)
+    }
+
+    /// The current SIM's state against its warning and limit.
+    pub fn state(&self) -> State {
+        self.book
+            .state(&self.link.sim, sysfs::wall_clock(), &SystemZone)
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -83,6 +96,8 @@ impl Shared {
             cycle_day: self.book.cycle_day(&self.link.sim).get(),
             used: (u.counted.rx, u.counted.tx),
             total: u.total,
+            limits: self.book.limits(&self.link.sim),
+            state: self.state().as_str(),
         }
     }
 
@@ -109,6 +124,9 @@ struct Changes {
     cycle: bool,
     cycle_day: bool,
     used: bool,
+    warning: bool,
+    limit: bool,
+    state: bool,
 }
 
 impl Changes {
@@ -122,12 +140,17 @@ impl Changes {
             cycle: (old.cycle_start, old.cycle_end) != (new.cycle_start, new.cycle_end),
             cycle_day: old.cycle_day != new.cycle_day,
             used: (old.used, old.total) != (new.used, new.total),
+            warning: old.limits.warning != new.limits.warning,
+            limit: old.limits.limit != new.limits.limit,
+            state: old.state != new.state,
         }
     }
 }
 
 pub struct Usage {
     shared: Handle,
+    /// Tells the daemon a setting changed, so it acts on it.
+    wake: async_channel::Sender<()>,
 }
 
 impl Usage {
@@ -161,6 +184,33 @@ impl Usage {
             s.take_changes()
         };
         Ok(emit(self, emitter, changes).await?)
+    }
+
+    /// Changes the guard of the SIM in use, if the caller may.
+    async fn set_guard(
+        &self,
+        conn: &Connection,
+        header: &Header<'_>,
+        emitter: &SignalEmitter<'_>,
+        what: &str,
+        change: impl FnOnce(&mut Guard, &mut Limits, u64) + Send,
+    ) -> Result<(), Error> {
+        let sim = self.may_change(conn, header).await?;
+        {
+            let mut s = self.lock();
+            s.book.guard(&sim, sysfs::wall_clock(), &SystemZone, change);
+            let l = s.book.limits(&sim);
+            eprintln!(
+                "{}: {what}: warning {}, limit {}",
+                crate::names::DAEMON,
+                l.warning,
+                l.limit
+            );
+        }
+        self.changed(emitter).await?;
+        // Full only while the daemon has a wake-up waiting already.
+        let _ = self.wake.try_send(());
+        Ok(())
     }
 }
 
@@ -247,6 +297,7 @@ impl Usage {
         let sim = self.may_change(conn, &header).await?;
         if self.lock().book.set_cycle_day(&sim, day) {
             self.changed(&emitter).await?;
+            let _ = self.wake.try_send(());
         }
         Ok(())
     }
@@ -264,8 +315,112 @@ impl Usage {
         self.lock()
             .book
             .correct(&sim, bytes, sysfs::wall_clock(), &SystemZone);
-        self.changed(&emitter).await
+        self.changed(&emitter).await?;
+        // The new total may reach the warning or the limit.
+        let _ = self.wake.try_send(());
+        Ok(())
     }
+
+    /// The warning of the SIM in use, in bytes of `Total`; 0 for none.
+    #[zbus(property)]
+    fn warning_bytes(&self) -> u64 {
+        let s = self.lock();
+        s.book.limits(&s.link.sim).warning
+    }
+
+    /// The limit of the SIM in use, in bytes of `Total`; 0 for none. At the
+    /// limit mobile data goes off once per cycle. Kept while `State` is
+    /// `overridden`, for a client to show.
+    #[zbus(property)]
+    fn limit_bytes(&self) -> u64 {
+        let s = self.lock();
+        s.book.limits(&s.link.sim).limit
+    }
+
+    /// `ok`; `warning`: at or past the warning; `cut`: the limit took
+    /// mobile data down; `reached`: the limit was reached and mobile data
+    /// is still on; `overridden`: turned on after the limit, no limit until
+    /// the cycle ends.
+    #[zbus(property)]
+    fn state(&self) -> String {
+        self.lock().state().as_str().into()
+    }
+
+    /// Saved for this SIM. A warning above the total warns again.
+    async fn set_warning_bytes(
+        &self,
+        bytes: u64,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.set_guard(conn, &header, &emitter, "warning set", |g, l, total| {
+            g.set_warning(l, bytes, total)
+        })
+        .await
+    }
+
+    /// Saved for this SIM. A limit at or below the total cuts off at once;
+    /// one above it, or none, re-arms the cut-off and turns data back on if
+    /// the limit had turned it off.
+    async fn set_limit_bytes(
+        &self,
+        bytes: u64,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.set_guard(conn, &header, &emitter, "limit set", |g, l, total| {
+            g.set_limit(l, bytes, total)
+        })
+        .await
+    }
+
+    /// "Add 1 GB": the limit becomes `bytes` above the total (or above the
+    /// old limit, if higher), the cut-off is armed again, and data comes back
+    /// on if the limit had turned it off.
+    async fn add_to_limit(
+        &self,
+        bytes: u64,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        if bytes == 0 {
+            return Err(Error::InvalidArgs("add more than 0 bytes".into()));
+        }
+        self.set_guard(conn, &header, &emitter, "limit raised", |g, l, total| {
+            g.add_to_limit(l, bytes, total)
+        })
+        .await
+    }
+
+    /// "Turn on anyway": no limit until the cycle ends, and data back on if
+    /// the limit had turned it off. `LimitBytes` stays.
+    async fn override_cycle(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.set_guard(
+            conn,
+            &header,
+            &emitter,
+            "no limit until the cycle ends",
+            |g, _, _| g.override_cycle(),
+        )
+        .await
+    }
+
+    /// The total reached the warning, once per cycle.
+    #[zbus(signal)]
+    pub async fn warning_reached(e: &SignalEmitter<'_>, used: u64) -> zbus::Result<()>;
+
+    /// The total reached the limit. `cut`: mobile data went down within 10
+    /// seconds; false if dmail refused or the session stayed up.
+    #[zbus(signal)]
+    pub async fn limit_reached(e: &SignalEmitter<'_>, used: u64, cut: bool) -> zbus::Result<()>;
 
     /// The open cycle's days with traffic, oldest first: the day's first
     /// moment, received, sent. Bytes that wait for the clock are in `Used`
@@ -320,14 +475,34 @@ async fn emit(iface: &Usage, e: &SignalEmitter<'_>, c: Changes) -> zbus::Result<
         iface.used_changed(e).await?;
         iface.total_changed(e).await?;
     }
+    if c.warning {
+        iface.warning_bytes_changed(e).await?;
+    }
+    if c.limit {
+        iface.limit_bytes_changed(e).await?;
+    }
+    if c.state {
+        iface.state_changed(e).await?;
+    }
     Ok(())
 }
 
-/// Serves `Usage1` and takes the bus name.
-pub async fn serve(shared: Handle) -> zbus::Result<Connection> {
+/// Emits `WarningReached`.
+pub async fn warning_reached(conn: &Connection, used: u64) -> zbus::Result<()> {
+    Usage::warning_reached(&SignalEmitter::new(conn, PATH)?, used).await
+}
+
+/// Emits `LimitReached`.
+pub async fn limit_reached(conn: &Connection, used: u64, cut: bool) -> zbus::Result<()> {
+    Usage::limit_reached(&SignalEmitter::new(conn, PATH)?, used, cut).await
+}
+
+/// Serves `Usage1` and takes the bus name. A change of setting sends on
+/// `wake`.
+pub async fn serve(shared: Handle, wake: async_channel::Sender<()>) -> zbus::Result<Connection> {
     lock(&shared).take_changes();
     zbus::connection::Builder::system()?
-        .serve_at(PATH, Usage { shared })?
+        .serve_at(PATH, Usage { shared, wake })?
         .name(BUS_NAME)?
         .build()
         .await
@@ -381,6 +556,8 @@ mod tests {
             cycle_day: 1,
             used: (10, 5),
             total: 15,
+            limits: Limits::default(),
+            state: "ok",
         };
         assert_eq!(Changes::between(None, &a), Changes::default());
         assert_eq!(Changes::between(Some(&a), &a), Changes::default());
@@ -401,5 +578,16 @@ mod tests {
             ..a.clone()
         };
         assert!(Changes::between(Some(&a), &down).interface);
+        let cut = Snapshot {
+            state: "cut",
+            ..a.clone()
+        };
+        assert_eq!(
+            Changes::between(Some(&a), &cut),
+            Changes {
+                state: true,
+                ..Changes::default()
+            }
+        );
     }
 }
