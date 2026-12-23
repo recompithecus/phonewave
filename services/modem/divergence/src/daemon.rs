@@ -1,11 +1,14 @@
 //! The daemon's loop. While dmail's data session is up it reads the link
-//! every 10 seconds; while it is down nothing wakes it but dmail and the
-//! end of the cycle. The book is saved every 5 minutes while it changes,
-//! when the session ends, after a change of setting and on stop.
+//! every 10 seconds, and more often near the limit (`enforce.rs`); while it
+//! is down nothing wakes it but dmail, a change of setting and the end of
+//! the cycle. After each change it asks the guard. The book is saved every
+//! 5 minutes while it changes, when the session ends, before a cut-off,
+//! after a change of setting and on stop.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use async_channel::Receiver;
 use async_io::Timer;
 use async_signal::{Signal, Signals};
 use futures_lite::{StreamExt, future};
@@ -14,22 +17,29 @@ use zbus::Connection;
 use crate::bus::{self, Handle, lock};
 use crate::calendar::SystemZone;
 use crate::dmail::{self, Link};
+use crate::enforce::{self, PendingCut};
 use crate::names::DAEMON;
 use crate::sysfs;
 
-const TICK: Duration = Duration::from_secs(10);
 const SAVE_EVERY: Duration = Duration::from_secs(300);
 
 enum Event {
     Dmail(Link),
     DmailGone,
     Tick,
-    CycleEnd,
+    /// A setting changed, or a cut-off is late, or the cycle ended.
+    Check,
     Stop,
 }
 
-/// Runs until SIGTERM or SIGINT, or until the bus goes.
-pub async fn run(conn: Connection, shared: Handle, net: &Path) -> Result<(), String> {
+/// Runs until SIGTERM or SIGINT, or until the bus goes. `wake` comes from
+/// the bus when a setting changes.
+pub async fn run(
+    conn: Connection,
+    shared: Handle,
+    net: &Path,
+    wake: Receiver<()>,
+) -> Result<(), String> {
     let mut signals =
         Signals::new([Signal::Term, Signal::Int]).map_err(|e| format!("signals: {e}"))?;
     let (tx, links) = async_channel::bounded(8);
@@ -45,8 +55,11 @@ pub async fn run(conn: Connection, shared: Handle, net: &Path) -> Result<(), Str
     };
     let main = async {
         let mut saved = Instant::now();
+        let mut pending: Option<PendingCut> = None;
+        let mut state = lock(&shared).state();
         loop {
             let live = !lock(&shared).link.interface.is_empty();
+            let wait = enforce::tick(&shared);
             let event = future::or(
                 future::or(
                     async { links.recv().await.map_or(Event::DmailGone, Event::Dmail) },
@@ -55,17 +68,32 @@ pub async fn run(conn: Connection, shared: Handle, net: &Path) -> Result<(), Str
                         Event::Stop
                     },
                 ),
-                future::or(tick(live), cycle_end(&shared)),
+                future::or(
+                    future::or(tick(live, wait), cycle_end(&shared)),
+                    future::or(
+                        async {
+                            let _ = wake.recv().await;
+                            Event::Check
+                        },
+                        cut_late(pending),
+                    ),
+                ),
             )
             .await;
             match event {
                 Event::Dmail(link) => follow(&shared, net, link),
                 Event::Tick => count(&shared, net),
-                Event::CycleEnd => {}
+                Event::Check => {}
                 Event::DmailGone | Event::Stop => {
                     count(&shared, net);
                     break;
                 }
+            }
+            enforce::check(&conn, &shared, &mut pending).await;
+            let now = lock(&shared).state();
+            if now != state {
+                eprintln!("{DAEMON}: state {} -> {}", state.as_str(), now.as_str());
+                state = now;
             }
             if let Err(e) = bus::publish(&conn, &shared).await {
                 eprintln!("{DAEMON}: publishing: {e}");
@@ -83,15 +111,25 @@ pub async fn run(conn: Connection, shared: Handle, net: &Path) -> Result<(), Str
     future::or(main, follower).await
 }
 
-async fn tick(live: bool) -> Event {
+async fn tick(live: bool, wait: Duration) -> Event {
     if live {
-        Timer::after(TICK).await;
+        Timer::after(wait).await;
     } else {
         future::pending::<()>().await;
     }
     Event::Tick
 }
 
+/// Wakes when a cut-off asked of dmail is late.
+async fn cut_late(pending: Option<PendingCut>) -> Event {
+    match pending {
+        Some(cut) => {
+            Timer::at(cut.until).await;
+        }
+        None => future::pending::<()>().await,
+    }
+    Event::Check
+}
 /// Wakes at the start of the next cycle, to announce it. The timer runs on
 /// the monotonic clock: after a suspend it comes late, but the properties
 /// are read live and right at once.
@@ -103,7 +141,7 @@ async fn cycle_end(shared: &Handle) -> Event {
         (end - sysfs::wall_clock()).max(1) as u64
     };
     Timer::after(Duration::from_secs(wait)).await;
-    Event::CycleEnd
+    Event::Check
 }
 
 /// dmail changed: what the old link carried goes to the old SIM, then the
@@ -140,7 +178,14 @@ fn count(shared: &Handle, net: &Path) {
     let new_link = s.book.base().is_none_or(|b| {
         (&b.boot, b.ifindex, &b.name) != (&reading.boot, reading.ifindex, &reading.name)
     });
+    let since = s
+        .book
+        .base()
+        .map_or(0, |b| now.uptime.saturating_sub(b.uptime));
     let counted = s.book.record(reading, &now, &link.sim, &SystemZone);
+    if !new_link {
+        s.peak = s.peak.max(counted / since.max(1));
+    }
     s.dirty |= counted > 0 || new_link || s.book.pending() != before;
 }
 

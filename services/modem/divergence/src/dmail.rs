@@ -13,6 +13,8 @@ use zbus::names::InterfaceName;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedValue;
 
+use crate::guard::Data;
+
 const DMAIL: &str = "org.dmail";
 const DMAIL_PATH: &str = "/org/dmail";
 const DATA: &str = "org.dmail.Data1";
@@ -21,6 +23,7 @@ const MODEM: &str = "org.dmail.Modem1";
 const WATCHED: &[(&str, &str)] = &[
     (DATA, "State"),
     (DATA, "Interface"),
+    (DATA, "Enabled"),
     (MODEM, "State"),
     (MODEM, "SimSlot"),
     (MODEM, "Number"),
@@ -36,6 +39,8 @@ pub struct Link {
     pub interface: String,
     /// The SIM's key; empty while not known.
     pub sim: String,
+    /// The data switch and the session; None while dmail is not on the bus.
+    pub data: Option<Data>,
 }
 
 impl Link {
@@ -47,6 +52,10 @@ impl Link {
             String::new()
         };
         Self {
+            data: Some(Data {
+                enabled: flag(data, "Enabled"),
+                up: !interface.is_empty(),
+            }),
             interface,
             sim: sim_key(
                 &text(modem, "SimId"),
@@ -79,6 +88,12 @@ fn text(p: &Properties, key: &str) -> String {
         .and_then(|v| v.downcast_ref::<&str>().ok())
         .unwrap_or_default()
         .to_owned()
+}
+
+fn flag(p: &Properties, key: &str) -> bool {
+    p.get(key)
+        .and_then(|v| v.downcast_ref::<bool>().ok())
+        .unwrap_or(false)
 }
 
 fn byte(p: &Properties, key: &str) -> u8 {
@@ -132,6 +147,19 @@ pub async fn follow(conn: &Connection, out: Sender<Link>) -> zbus::Result<()> {
     }
 }
 
+/// Turns mobile data on or off through dmail, as the tile does.
+pub async fn set_enabled(conn: &Connection, enabled: bool) -> zbus::Result<()> {
+    conn.call_method(
+        Some(DMAIL),
+        DMAIL_PATH,
+        Some(DATA),
+        "SetEnabled",
+        &(enabled,),
+    )
+    .await
+    .map(drop)
+}
+
 /// dmail's properties now; nothing while dmail is not on the bus. Asked
 /// only while it is: a call would start dmail by bus activation, also when
 /// someone stopped it.
@@ -168,9 +196,17 @@ mod tests {
         let up = props(&[
             ("State", Value::from("connected")),
             ("Interface", Value::from("cell0")),
+            ("Enabled", Value::from(true)),
         ]);
         let link = Link::from_properties(&up, &modem);
         assert_eq!(link.interface, "cell0");
+        assert_eq!(
+            link.data,
+            Some(Data {
+                enabled: true,
+                up: true
+            })
+        );
         assert_eq!(link.sim, "msisdn:15550100");
         for state in ["off", "connecting", "failed"] {
             let down = props(&[
@@ -202,9 +238,15 @@ mod tests {
             ("Number", Value::from(7u32)),
             ("SimSlot", Value::from("one")),
         ]);
+        let link = Link::from_properties(&Properties::new(), &modem);
+        assert_eq!((link.interface.as_str(), link.sim.as_str()), ("", ""));
         assert_eq!(
-            Link::from_properties(&Properties::new(), &modem),
-            Link::default()
+            link.data,
+            Some(Data {
+                enabled: false,
+                up: false
+            })
         );
+        assert_eq!(Link::default().data, None);
     }
 }

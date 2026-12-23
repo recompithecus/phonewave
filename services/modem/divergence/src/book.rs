@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar::{Day, Zone};
 use crate::cycle::{Cycle, CycleDay};
+use crate::guard::{Action, Data, Guard, Limits, State};
 use crate::meter::{Reading, delta};
 
 /// Cycles kept per SIM, the open one included.
@@ -99,6 +100,10 @@ struct SimBook {
     days: BTreeMap<Day, Bytes>,
     #[serde(default)]
     correction: Option<Correction>,
+    #[serde(default)]
+    limits: Limits,
+    #[serde(default)]
+    guard: Guard,
 }
 
 /// One cycle's use.
@@ -305,6 +310,57 @@ impl Book {
             cycle: usage.cycle.start,
             bytes: diff.clamp(i64::MIN.into(), i64::MAX.into()) as i64,
         });
+    }
+
+    /// What `sim`'s warning and limit call for now, given dmail's `data`.
+    pub fn check(
+        &mut self,
+        sim: &str,
+        wall: i64,
+        zone: &dyn Zone,
+        data: Option<Data>,
+    ) -> Vec<Action> {
+        if sim.is_empty() {
+            return Vec::new();
+        }
+        let usage = self.usage(sim, wall, zone);
+        let book = self.sims.entry(sim.to_owned()).or_default();
+        book.guard
+            .check(book.limits, usage.cycle.start, usage.total, data)
+    }
+
+    /// `sim`'s state against its warning and limit.
+    pub fn state(&self, sim: &str, wall: i64, zone: &dyn Zone) -> State {
+        let usage = self.usage(sim, wall, zone);
+        self.sims.get(sim).map_or(State::Ok, |b| {
+            b.guard.state(b.limits, usage.cycle.start, usage.total)
+        })
+    }
+
+    pub fn limits(&self, sim: &str) -> Limits {
+        self.sims.get(sim).map(|b| b.limits).unwrap_or_default()
+    }
+
+    /// The bytes left before an armed cut-off; None without one.
+    pub fn left_before_cut(&self, sim: &str, wall: i64, zone: &dyn Zone) -> Option<u64> {
+        let usage = self.usage(sim, wall, zone);
+        let book = self.sims.get(sim)?;
+        (book.limits.limit > 0 && book.guard.armed(usage.cycle.start))
+            .then(|| book.limits.limit.saturating_sub(usage.total))
+    }
+
+    /// Changes `sim`'s guard in its current cycle, with the cycle's total.
+    pub fn guard(
+        &mut self,
+        sim: &str,
+        wall: i64,
+        zone: &dyn Zone,
+        change: impl FnOnce(&mut Guard, &mut Limits, u64),
+    ) {
+        let usage = self.usage(sim, wall, zone);
+        let book = self.sims.entry(sim.to_owned()).or_default();
+        book.guard.enter(usage.cycle.start);
+        change(&mut book.guard, &mut book.limits, usage.total);
     }
 }
 

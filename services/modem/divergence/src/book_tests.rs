@@ -428,3 +428,40 @@ fn now_at(uptime: u64, wall: i64) -> Now {
         synced: true,
     }
 }
+
+#[test]
+fn each_sim_has_its_own_limit_and_guard() {
+    use crate::guard::{Action, Data, State};
+    let on = Some(Data {
+        enabled: true,
+        up: true,
+    });
+    let mut p = Phone::new();
+    let now = at(2026, 10, 10, 12, 0, 0);
+    p.sample(0, 0, 100, now);
+    p.sample(1000, 0, 110, now + 10);
+    p.book
+        .guard(SIM, now, &ZONE, |g, l, total| g.set_limit(l, 1500, total));
+    assert_eq!(p.book.left_before_cut(SIM, now + 10, &ZONE), Some(500));
+    assert_eq!(p.book.left_before_cut("other", now + 10, &ZONE), None);
+    assert_eq!(p.book.check(SIM, now + 10, &ZONE, on), vec![]);
+    p.sample(1600, 0, 120, now + 20);
+    assert_eq!(
+        p.book.check(SIM, now + 20, &ZONE, on),
+        vec![Action::Cut(1600)]
+    );
+    assert_eq!(p.book.state(SIM, now + 20, &ZONE), State::Reached);
+    assert_eq!(p.book.left_before_cut(SIM, now + 20, &ZONE), None);
+    assert_eq!(p.book.state("other", now + 20, &ZONE), State::Ok);
+    assert_eq!(p.book.check("", now + 20, &ZONE, on), vec![]);
+    // A correction counts against the limit.
+    p.book.guard(SIM, now, &ZONE, |g, l, total| {
+        g.add_to_limit(l, 1000, total)
+    });
+    p.book.correct(SIM, 3000, now + 20, &ZONE);
+    assert_eq!(
+        p.book.check(SIM, now + 20, &ZONE, on),
+        vec![Action::Cut(3000)]
+    );
+    assert_eq!(p.book.limits(SIM).limit, 2600);
+}

@@ -35,10 +35,11 @@ fn run() -> Result<(), String> {
     };
     let shared = Arc::new(Mutex::new(Shared::new(book, dir)));
     async_io::block_on(async {
-        let conn = bus::serve(shared.clone())
+        let (wake, woken) = async_channel::bounded(1);
+        let conn = bus::serve(shared.clone(), wake)
             .await
             .map_err(|e| format!("D-Bus: {e}"))?;
         eprintln!("{DAEMON}: on the system bus");
-        daemon::run(conn, shared, Path::new(sysfs::NET)).await
+        daemon::run(conn, shared, Path::new(sysfs::NET), woken).await
     })
 }
