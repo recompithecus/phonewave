@@ -18,6 +18,8 @@ qrtr
 rmtfs
 tqftpserv
 dmail
+# Counts dmail's mobile data; started from the tail where dmail is.
+divergence
 rfsd
 battery-stats
 usb-sleep-inhibit
