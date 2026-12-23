@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Phonewave</vendor>
+  <!-- The cycle day and the carrier's correction: the user of the active
+       session, never asked for a password. divergence asks for its callers. -->
+  <action id="org.divergence.configure">
+    <description>Change mobile data usage settings</description>
+    <message>Changing mobile data usage settings needs the active session</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.owner">unix-user:divergence</annotate>
+  </action>
+</policyconfig>
