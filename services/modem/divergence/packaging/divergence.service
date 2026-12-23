@@ -1,0 +1,40 @@
+[Unit]
+Description=Mobile data usage
+# It follows dmail on the bus and waits for it, so it needs no order after it.
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.divergence
+ExecStart=/usr/bin/divergence
+User=divergence
+Group=divergence
+# dmail's bus policy lets group dmail read Data1 and Modem1.
+SupplementaryGroups=dmail
+Restart=on-failure
+RestartSec=5
+# usage.json: the counts survive a restart and a reboot.
+StateDirectory=divergence
+StateDirectoryMode=0750
+UMask=0027
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+# Not PrivateNetwork=: it reads the host's links in /sys/class/net.
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
