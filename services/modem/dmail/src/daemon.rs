@@ -18,13 +18,14 @@ use async_signal::Signals;
 use futures_lite::{StreamExt, future};
 
 use crate::bus::{self, Bus, Command, Error, LocationProps, ModemProps, Reply, now};
-use crate::config::{self, Device, Settings};
+use crate::config::{self, Device, Qmap, Settings};
 use crate::ims::{self, Registration};
+use crate::mms::queue::Change;
 use crate::netlink::{self, Netlink, RouteWatch};
 use crate::qmi::{self, Client, Message, service};
 use crate::qrtr::{self, Addr, Event as QrtrEvent, Lookup, Service};
 use crate::sim::{self, Pin};
-use crate::sms::store::Store;
+use crate::sms::store::{MmsNotice, Store};
 use crate::sms::{pdu, wms};
 use crate::{apn, data, location, modem, network, nm, nmea, resolved, voice, xtra};
 
@@ -299,6 +300,7 @@ impl Daemon<'_> {
                 Command::NameLost(name) => {
                     self.location.remove(&name);
                 }
+                Command::Unlocked => {}
             }
         }
     }
@@ -432,6 +434,7 @@ impl Daemon<'_> {
             m,
             netlink: Netlink::new().map_err(|e| format!("rtnetlink: {e}"))?,
             endpoint: self.device.endpoint()?,
+            qmap: self.device.data.qmap().ok_or("qmap is \"v4\" or \"v5\"")?,
             sim: Sim::Missing,
             attached: false,
             port_ready: false,
@@ -672,7 +675,8 @@ fn log_call(d: &Daemon<'_>, t: &Tracked) {
         .unwrap()
         .log_call(&t.call.number, t.call.incoming, outcome, times);
     match logged {
-        Ok(id) => d.bus.call_logged(id),
+        Ok(Some(id)) => d.bus.call_logged(id),
+        Ok(None) => {}
         Err(e) => log(format!("logging call {}: {e}", t.call.id)),
     }
 }
@@ -1041,6 +1045,8 @@ struct Life {
     m: Modem,
     netlink: Netlink,
     endpoint: data::Endpoint,
+    /// The data port's framing, from the device file.
+    qmap: Qmap,
     sim: Sim,
     /// Registered with packet service attached.
     attached: bool,
@@ -1416,7 +1422,7 @@ impl Life {
         let report = move |r| {
             let _ = tx.try_send(Event::Ims(r));
         };
-        Some(d.ex.spawn(ims::run(config, parent, self.endpoint, report)))
+        Some(d.ex.spawn(ims::run(config, parent, self.endpoint, self.qmap, report)))
     }
 
     async fn on_ims(&mut self, d: &Daemon<'_>, props: &mut ModemProps, r: Registration) {
@@ -1548,7 +1554,12 @@ impl Life {
         // The link is dmail's alone: whatever is left of it is stale.
         self.drop_link();
         self.netlink
-            .add_rmnet(&cfg.ipa_netdev, LINK, MUX_ID.into(), netlink::RMNET_FLAGS)
+            .add_rmnet(
+                &cfg.ipa_netdev,
+                LINK,
+                MUX_ID.into(),
+                netlink::rmnet_flags(self.qmap),
+            )
             .map_err(net)?;
 
         // The link's IPv6 address is the network's, none of the kernel's.
@@ -1695,6 +1706,7 @@ impl Life {
         data::set_format(
             &self.m.wda,
             self.endpoint,
+            self.qmap,
             cfg.dl_datagrams,
             cfg.dl_datagram_size,
         )
@@ -1941,6 +1953,9 @@ impl Life {
                     log(format!("location: {e:?}"));
                 }
             }
+            // This modem fetches no MMS.
+            // Notices can have come while the phone was locked.
+            Command::Unlocked => self.mms.look_now(),
             Command::Hold(id, hold, reply) => {
                 let states: Vec<_> = self
                     .calls
@@ -2148,7 +2163,10 @@ pub(crate) async fn receive(d: &Daemon<'_>, tpdu: &[u8], announce: bool) {
     let m = match pdu::decode(tpdu) {
         Ok(pdu::Tpdu::Deliver(m)) => m,
         Ok(pdu::Tpdu::StatusReport(r)) => return settle(d, &r).await,
-        Ok(pdu::Tpdu::PortData(p)) => return port_data(d, tpdu, &p),
+        Ok(pdu::Tpdu::PortData(p)) => {
+            let change = port_data(&mut d.store.lock().unwrap(), tpdu, &p, now());
+            return d.bus.mms_notices_changed(change);
+        }
         Err(e) => {
             log(format!("undecodable SMS: {e}"));
             return;
@@ -2181,11 +2199,22 @@ const MMS_EXPIRY: i64 = 7 * 24 * 60 * 60;
 /// until the message is fetched (daemon::mms, sit::life). A push
 /// split over several SMS waits in the store for its other parts: the SMS
 /// are acked as they come, so a part held only in memory would be lost.
-/// Every backend sends its port data here.
-pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
+/// Every backend sends its port data here, as does the unlock with what came
+/// while the phone was locked (`now` is when it came). Returns the notice that
+/// apps have to hear of.
+pub(crate) fn port_data(
+    store: &mut Store,
+    tpdu: &[u8],
+    p: &pdu::PortData,
+    now: i64,
+) -> Option<Change> {
     use crate::mms::{self, pdu::Expiry};
+    let unread = |why: String| {
+        log(why);
+        None
+    };
     if p.port != mms::WAP_PUSH_PORT {
-        return log(format!(
+        return unread(format!(
             "SMS data for port {}, {} octets: not read",
             p.port,
             p.data.len()
@@ -2194,33 +2223,32 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
     let joined;
     let data = match p.part {
         None => &p.data,
-        Some(part) => match d.store.lock().unwrap().port_part(tpdu, p, part, now()) {
+        Some(part) => match store.port_part(tpdu, p, part, now) {
             Ok(Some(data)) => {
                 joined = data;
                 &joined
             }
             Ok(None) => {
-                return log(format!(
+                return unread(format!(
                     "WAP push part {} of {}: kept",
                     part.sequence, part.total
                 ));
             }
-            Err(e) => return log(format!("storing a WAP push part: {e}")),
+            Err(e) => return unread(format!("storing a WAP push part: {e}")),
         },
     };
     let push = match mms::wsp::push(data) {
         Ok(push) => push,
-        Err(e) => return log(format!("WAP push: {e}")),
+        Err(e) => return unread(format!("WAP push: {e}")),
     };
     if push.content_type.media != "application/vnd.wap.mms-message" {
-        return log(format!("WAP push of {}: not read", push.content_type.media));
+        return unread(format!("WAP push of {}: not read", push.content_type.media));
     }
     let n = match mms::pdu::notification(push.body) {
         Ok(Some(n)) => n,
-        Ok(None) => return log("MMS push other than a notice: not read"),
-        Err(e) => return log(format!("MMS notice: {e}")),
+        Ok(None) => return unread("MMS push other than a notice: not read".into()),
+        Err(e) => return unread(format!("MMS notice: {e}")),
     };
-    let now = now();
     let expires = match n.expiry {
         // One that is over already comes from a wrong clock.
         Some(Expiry::At(t)) if t > now => t,
@@ -2230,28 +2258,18 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
     }
     .min(now + MMS_EXPIRY);
     let sender = n.from.as_deref().unwrap_or(&p.sender);
-    let id = &n.transaction_id;
-    let store = d.store.lock().unwrap();
-    let kept = store
-        .mms_notice(id, &n.location, sender, n.size, now, expires)
-        .and_then(|new| match new {
-            true => {
-                log(format!(
-                    "MMS notice: {} octets to fetch",
-                    n.size.unwrap_or(0)
-                ));
-                mms::queue::came(&store, id)
-            }
-            false => {
-                log("MMS notice again: known");
-                mms::queue::came_again(&store, id, now).map(|()| None)
-            }
-        });
-    match kept {
-        Ok(Some((id, peer, state))) => d.bus.mms_notice_changed(&id, &peer, state),
-        Ok(None) => {}
-        Err(e) => log(format!("storing an MMS notice: {e}")),
-    }
+    mms::queue::take_in(
+        store,
+        &MmsNotice {
+            transaction_id: n.transaction_id,
+            location: n.location,
+            sender: sender.into(),
+            attempts: 0,
+            arrived: now,
+        },
+        n.size,
+        expires,
+    )
 }
 
 /// Settles a sent message's state once every part has its report.

@@ -62,6 +62,9 @@ pub enum Command {
     LocationStop(String, Reply),
     /// A bus name left the bus.
     NameLost(String),
+    /// The PIN opened the message store, with what came while the phone was
+    /// locked: MMS notices among it are due.
+    Unlocked,
 }
 
 /// Sends a command to the core and waits for its answer. zbus keeps the
@@ -425,12 +428,17 @@ impl Messages {
         }
         pdu::encode_submit(&peer, &text, 0, false)
             .map_err(|e| Error::InvalidArgs(format!("{e:?}")))?;
-        let id = self
-            .store
-            .lock()
-            .unwrap()
-            .add_outgoing(&peer, &text, now())
-            .map_err(store_error)?;
+        let id = {
+            let mut store = self.store.lock().unwrap();
+            if store.is_locked() {
+                return Err(Error::NotReady(
+                    "the phone is locked: messages send after the PIN".into(),
+                ));
+            }
+            store
+                .add_outgoing(&peer, &text, now())
+                .map_err(store_error)?
+        };
         self.commands
             .send(Command::Send(id))
             .await
@@ -1168,12 +1176,13 @@ impl Bus {
         self.send(Out::MessageChanged(id, state.into()));
     }
 
-    pub fn mms_notice_changed(&self, transaction_id: &str, peer: &str, state: &'static str) {
-        self.send(Out::MmsNoticeChanged(
-            transaction_id.into(),
-            peer.into(),
-            state,
-        ));
+    pub fn mms_notices_changed(
+        &self,
+        changes: impl IntoIterator<Item = crate::mms::queue::Change>,
+    ) {
+        for (transaction_id, peer, state) in changes {
+            self.send(Out::MmsNoticeChanged(transaction_id, peer, state));
+        }
     }
 
     /// Sets Voice1.Calls, announcing a change.

@@ -3,9 +3,9 @@
 //! `mms::queue`'s; here are the session, the server's address and the thread.
 
 use super::*;
-use crate::mms::queue::{self, Change, Work};
+use crate::mms::queue::{self, Work};
 use crate::mms::{self, fetch};
-use crate::sms::store::{FETCHED, MmsNotice};
+use crate::sms::store::FETCHED;
 
 /// Without a server for the access point there is nothing to ask.
 const NO_SERVER: Duration = Duration::from_secs(60 * 60);
@@ -36,12 +36,6 @@ impl Fetching {
     }
 }
 
-fn tell(d: &Daemon<'_>, changes: impl IntoIterator<Item = Change>) {
-    for (id, peer, state) in changes {
-        d.bus.mms_notice_changed(&id, &peer, state);
-    }
-}
-
 /// The store failed: said, and nothing else changes.
 fn kept<T: Default>(result: rusqlite::Result<T>) -> T {
     result.unwrap_or_else(|e| {
@@ -63,7 +57,7 @@ impl Life {
             let work = self.connected().then(|| kept(queue::work(&store, time)));
             (changes, work.flatten())
         };
-        tell(d, changes);
+        d.bus.mms_notices_changed(changes);
         let Some(work) = work else {
             let next = kept(queue::wake(&d.store.lock().unwrap(), self.connected()));
             let wait = |at: i64| Duration::from_secs((at - now()).max(1) as u64);
@@ -95,7 +89,8 @@ impl Life {
                     let id = &notice.transaction_id;
                     let why = "its address is not the phone company's";
                     let store = d.store.lock().unwrap();
-                    tell(d, kept(queue::give_up(&store, id, why, time)));
+                    d.bus
+                        .mms_notices_changed(kept(queue::give_up(&store, id, why, time)));
                     self.mms.look_now();
                     return;
                 }
@@ -131,12 +126,14 @@ impl Life {
                 ));
                 if let Some((id, peer)) = kept(queue::fetched(&mut store, &notice, &f, now())) {
                     d.bus.message_received(id, &peer);
-                    tell(d, [(notice.transaction_id, peer, FETCHED)]);
+                    d.bus
+                        .mms_notices_changed([(notice.transaction_id, peer, FETCHED)]);
                 }
             }
             Done::Fetched(notice, Err(failure)) => {
                 log(format!("MMS fetch: {failure}"));
-                tell(d, kept(queue::failed(&store, &notice, &failure, now())));
+                d.bus
+                    .mms_notices_changed(kept(queue::failed(&store, &notice, &failure, now())));
             }
             Done::Answered(id, attempts, result) => {
                 if let Err(e) = &result {

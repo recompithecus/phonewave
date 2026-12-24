@@ -20,6 +20,7 @@ tqftpserv
 dmail
 rfsd
 battery-stats
+usb-sleep-inhibit
 hexagonrpcd
 fastrpc-audio
 steinerd
@@ -31,13 +32,16 @@ phonewave-pushd
 denial-app-calls
 denial-app-camera
 denial-app-messages
-# Denial's store; the AppStream catalog gives its apps names and icons.
+# Denial's store.
 denial-app-packages
-archlinux-appstream-data
 denial-app-sensors
 slot-success
 ufs-boot-lpm
+# Kernel and init_boot updates, which Packages offers.
+phonewave-boot
 phonewave-gatekeeper
+# The key of the person's encrypted folders; idle until set up.
+phonewave-encryption
 # NFC; its udev rule starts it on a phone with an NFC controller.
 neard
 # fprintd's library with the uff driver, in place of Arch's, and the phone
@@ -46,6 +50,8 @@ libfprint-phonewave
 fingerprint-phonewave
 # Host KeyMint proxy for Qualcomm OneKeyMint phones; turned on from the tail.
 qcom-keymint
+# Disk-key KeyMint backends and boot setup for MediaTek TEEs; turned on from the tail.
+phonewave-keymint
 # Mesa main, for the Adreno 722, in place of Arch's.
 mesa-denial
 vulkan-freedreno-denial

@@ -35,14 +35,42 @@ fn change(store: &Store, id: &str, state: &'static str) -> rusqlite::Result<Opti
     Ok(peer.map(|peer| (id.to_owned(), peer, state)))
 }
 
+/// Keeps a notice, `arrived` when it came. Returns what apps have to hear: nothing
+/// for one that was here, nor while the phone is locked, when nobody can read
+/// whose it is. The unlock takes it in again.
+pub fn take_in(
+    store: &mut Store,
+    notice: &MmsNotice,
+    size: Option<u64>,
+    expires: i64,
+) -> Option<Change> {
+    let (id, now) = (&notice.transaction_id, notice.arrived);
+    let kept = store
+        .mms_notice(id, &notice.location, &notice.sender, size, now, expires)
+        .and_then(|new| match new {
+            true => {
+                log(format!("MMS notice: {} octets to fetch", size.unwrap_or(0)));
+                came(store, id)
+            }
+            false => {
+                log("MMS notice again: known");
+                came_again(store, id, now).map(|()| None)
+            }
+        });
+    kept.unwrap_or_else(|e| {
+        log(format!("storing an MMS notice: {e}"));
+        None
+    })
+}
+
 /// A new notice, as apps hear of it.
-pub fn came(store: &Store, id: &str) -> rusqlite::Result<Option<Change>> {
+fn came(store: &Store, id: &str) -> rusqlite::Result<Option<Change>> {
     change(store, id, WAITING)
 }
 
 /// A notice that was here already. One whose message is here means that the
 /// network did not get the answer.
-pub fn came_again(store: &Store, id: &str, now: i64) -> rusqlite::Result<()> {
+fn came_again(store: &Store, id: &str, now: i64) -> rusqlite::Result<()> {
     if store.mms_is_fetched(id)? {
         store.mms_owe_answer(id, now)?;
     }

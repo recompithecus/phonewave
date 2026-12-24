@@ -57,6 +57,14 @@ to stop in the rescue, then `fastboot flash boot boot-NNN.img` (a known-good
 release from the vault) and `fastboot reboot`. If nothing boots, the
 partitions are restored over EDL.
 
+Packages writes the same two partitions for a user, through
+`services/boot/phonewave-boot`: the running slot's `boot` or `init_boot`,
+never `_b`, and only what the signed list offers for nx809j. Its
+`device.toml` says `bootloader = false`, so Packages warns that a startup
+which never runs needs EDL. The kept image (`/var/lib/phonewave-boot/previous/`)
+goes back from Packages, from the rescue (Volume Up twice for the kernel,
+Volume Down twice for the init_boot) or with `fastboot oem restore`.
+
 ## Switching slots
 
 This bootloader's fastboot has no `set_active`, and it marks the active
@@ -321,6 +329,17 @@ Gatekeeper can verify an enrollment challenge while the sensor is active.
 Secure storage writes where stock does, the package's default, with the
 rollback limitation in Partitions; persist was saved to the vault again on
 2026-11-06, before the first such write.
+
+PIN and encryption: the tail's `keymint=qcom` turns on, beside Droidloom's
+`qcom-keymint`, the disk-key KeyMint for this phone's OneKeyMint
+(`qcom-onekm-keymint-setup.service`, `qcom-onekm-keymint-disk.socket`,
+services/keymint/disk-keymint). It never sets the OS and patch levels, so
+Android's Keystore keys keep the ones Droidloom gives. The home, Droidloom's
+data and the phone's own folders are encrypted under the PIN's key
+(services/encryption); the root needs `encrypt,stable_inodes` and mounts
+`inlinecrypt`. Droidloom's data holds two large games here: before a
+`migrate` of it, set their folders aside on the same filesystem and copy
+them back after `finish`, since `migrate` keeps a whole plain copy.
 
 The phone's fingerprint runtime uses native executables from the package.
 The Python scripts in the development checkout assemble the signed app and

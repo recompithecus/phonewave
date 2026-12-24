@@ -1599,7 +1599,11 @@ impl AtLife {
                     }
                 }
             }
-            Ok(pdu::Tpdu::PortData(p)) => crate::daemon::port_data(d, tpdu, &p),
+            Ok(pdu::Tpdu::PortData(p)) => {
+                let store = &mut d.store.lock().unwrap();
+                let change = crate::daemon::port_data(store, tpdu, &p, now());
+                d.bus.mms_notices_changed(change);
+            }
             Err(e) => log(format!("undecodable SMS PDU: {e}")),
         }
         // Phase 2+ (+CSMS: 1) requires RP-ACK after +CMT / +CDS so the network
@@ -1706,7 +1710,7 @@ impl AtLife {
                 (false, false, _) => "unanswered",
             };
             let times = (t.started, t.connected, now());
-            if let Ok(log_id) = d
+            if let Ok(Some(log_id)) = d
                 .store
                 .lock()
                 .unwrap()
@@ -1886,7 +1890,7 @@ impl AtLife {
             Command::LocationStop(_, reply) => {
                 let _ = reply.try_send(Ok(()));
             }
-            Command::NameLost(_) => {}
+            Command::NameLost(_) | Command::Unlocked => {}
         }
         None
     }

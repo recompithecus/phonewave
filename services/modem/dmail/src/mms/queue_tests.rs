@@ -119,7 +119,7 @@ struct Phone {
 impl Phone {
     /// A notice from Ann of a message on `server` came.
     fn told(server: &Server) -> Self {
-        let store = Store::in_memory().unwrap();
+        let mut store = Store::in_memory().unwrap();
         let place = format!("{}/m?T1", server.url);
         store
             .mms_notice("T1", &place, ANN, Some(9), T0, T0 + 3 * DAY)
@@ -340,7 +340,7 @@ fn broken_messages_break_nothing() {
 fn a_store_from_before_keeps_its_notice() {
     let dir = Folder::new();
     let path = dir.0.join("messages.db");
-    let store = Store::open(&path).unwrap();
+    let mut store = Store::open(&path).unwrap();
     store
         .mms_notice("T1", "http://m/1", ANN, None, T0, T0 + DAY)
         .unwrap();
