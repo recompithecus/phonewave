@@ -15,8 +15,11 @@ const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 1, 2, 3];
 /// A carrier's server: answers every GET alike, and keeps what it was told.
 struct Server {
     url: String,
-    told: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    told: Arc<Mutex<Vec<Told>>>,
 }
+
+/// The first line of a request, and its body.
+type Told = (String, Vec<u8>);
 
 impl Server {
     fn new(status: u16, body: Vec<u8>) -> Self {
