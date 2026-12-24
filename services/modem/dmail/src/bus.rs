@@ -16,6 +16,7 @@ use zbus::{Connection, interface};
 
 use crate::config::{self, SIM_SLOTS, Settings};
 use crate::geoclue;
+use crate::mms::send::{self, Outgoing};
 use crate::sms::pdu;
 use crate::sms::store::{Blocked, Conversation, Entry, Found, LoggedCall, NoticeRow, Store};
 
@@ -51,6 +52,8 @@ pub enum Command {
     SetDeliveryReports(bool, Reply),
     /// Send the stored outgoing message with this id.
     Send(u64),
+    /// Store and send a message with files; its id once it is on its way.
+    SendMms(Outgoing, Sender<Result<u64, Error>>),
     Dial(String, Sender<Result<u8, Error>>),
     Answer(u8, Reply),
     Hangup(u8, Reply),
@@ -438,6 +441,38 @@ impl Messages {
             .await
             .map_err(|_| Error::Failed("dmail is stopping".into()))?;
         Ok(id)
+    }
+
+    /// Sends pictures or other files (an MMS), with `text` under them: for each its
+    /// content type, name, and the file itself, to read. All together at most
+    /// 1,000,000 octets. Needs mobile data; without it nothing is kept, and the
+    /// error is NotReady. Returns the message's id; MessageChanged follows with
+    /// `sent`, `refused` (it surely reached nobody) or `failed` (nobody knows).
+    /// It is tried once.
+    async fn send_mms(
+        &self,
+        peer: String,
+        text: String,
+        files: Vec<(String, String, zbus::zvariant::OwnedFd)>,
+    ) -> Result<u64, Error> {
+        let read = blocking::unblock(move || {
+            let mut left = send::LARGEST as u64 + 1;
+            let mut read = vec![];
+            for (kind, name, file) in files {
+                let data = send::read(std::os::fd::OwnedFd::from(file), left)?;
+                left = left.saturating_sub(data.len() as u64);
+                read.push(send::File { kind, name, data });
+            }
+            Ok::<_, String>(read)
+        });
+        let files = read.await.map_err(Error::InvalidArgs)?;
+        let message = Outgoing {
+            to: peer,
+            text,
+            files,
+        };
+        send::check(&message).map_err(Error::InvalidArgs)?;
+        ask(&self.commands, |reply| Command::SendMms(message, reply)).await
     }
 
     /// ConversationRead follows, so the notification can go.

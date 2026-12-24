@@ -360,20 +360,7 @@ impl Store {
     ) -> rusqlite::Result<(u64, Option<String>)> {
         let tx = self.db.transaction()?;
         let (id, peer) = insert_incoming(&tx, sender, text, time)?;
-        for (sequence, (content_type, name, path, size)) in parts.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO message_parts (message, sequence, content_type, name, path, size)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    id as i64,
-                    sequence as i64,
-                    content_type,
-                    name,
-                    path,
-                    *size as i64
-                ],
-            )?;
-        }
+        add_parts(&tx, id, parts)?;
         tx.execute(
             "UPDATE mms_notices SET message = ?2 WHERE transaction_id = ?1",
             params![transaction_id, id as i64],
@@ -483,6 +470,23 @@ impl Store {
         tx.execute("DELETE FROM archived WHERE peer = ?1", [peer])?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// The same with files, written already. Returns the id, and the number of the
+    /// conversation, which is where it goes.
+    pub fn add_outgoing_mms(
+        &mut self,
+        peer: &str,
+        text: &str,
+        parts: &[MmsPart],
+        now: i64,
+    ) -> rusqlite::Result<(u64, String)> {
+        let id = self.add_outgoing(peer, text, now)?;
+        let tx = self.db.transaction()?;
+        add_parts(&tx, id, parts)?;
+        tx.commit()?;
+        let peer = conversation_peer(&self.db, peer)?;
+        Ok((id, peer))
     }
 
     /// The peer and text of an outgoing message.
@@ -859,6 +863,24 @@ fn blocked_numbers(db: &Connection) -> rusqlite::Result<Vec<String>> {
 
 fn is_blocked(db: &Connection, sender: &str) -> rusqlite::Result<bool> {
     Ok(blocked_numbers(db)?.iter().any(|b| same_peer(b, sender)))
+}
+
+fn add_parts(tx: &rusqlite::Transaction, id: u64, parts: &[MmsPart]) -> rusqlite::Result<()> {
+    for (sequence, (content_type, name, path, size)) in parts.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO message_parts (message, sequence, content_type, name, path, size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id as i64,
+                sequence as i64,
+                content_type,
+                name,
+                path,
+                *size as i64
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// Inserts an incoming message: unread into its conversation, which leaves
