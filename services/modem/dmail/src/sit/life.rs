@@ -891,6 +891,14 @@ impl Life {
             return Ok(());
         }
         let now_s = now();
+        match crate::mms::queue::expire(&d.store.lock().unwrap(), now_s) {
+            Ok(over) => {
+                for (id, peer, state) in over {
+                    d.bus.mms_notice_changed(&id, &peer, state);
+                }
+            }
+            Err(e) => log(format!("MMS notices: {e}")),
+        }
         let due = d.store.lock().unwrap().mms_due(now_s);
         let notice = match due {
             Ok(due) => match due.into_iter().next() {

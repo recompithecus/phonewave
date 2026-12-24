@@ -8,6 +8,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::pdu::{Deliver, Part, PortData};
 
+mod notices;
+pub use notices::{FETCHED, GIVEN_UP, NoticeRow, WAITING};
+
 /// Parts still missing after this long are shown as they are.
 const PART_WAIT: i64 = 24 * 60 * 60;
 /// Phone numbers name the same conversation when this many last digits match,
@@ -144,6 +147,7 @@ pub struct MmsNotice {
     pub location: String,
     pub sender: String,
     pub attempts: u32,
+    pub arrived: i64,
 }
 
 /// A part of a fetched MMS, its file written: content type, name, path,
@@ -178,6 +182,7 @@ impl Store {
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
         }
+        db.execute_batch(notices::TABLES)?;
         Ok(Self { db })
     }
 
@@ -333,36 +338,6 @@ impl Store {
         )? > 0)
     }
 
-    /// The notices to fetch at `now`, oldest first; expired ones are dropped.
-    pub fn mms_due(&self, now: i64) -> rusqlite::Result<Vec<MmsNotice>> {
-        self.db.execute(
-            "DELETE FROM mms_notices WHERE message IS NULL AND expires <= ?1",
-            [now],
-        )?;
-        let mut q = self.db.prepare(
-            "SELECT transaction_id, location, sender, attempts FROM mms_notices
-             WHERE message IS NULL AND next_try <= ?1 ORDER BY arrived",
-        )?;
-        q.query_map([now], |r| {
-            Ok(MmsNotice {
-                transaction_id: r.get(0)?,
-                location: r.get(1)?,
-                sender: r.get(2)?,
-                attempts: r.get(3)?,
-            })
-        })?
-        .collect()
-    }
-
-    /// When the next notice falls due, if any is waiting.
-    pub fn mms_next(&self) -> rusqlite::Result<Option<i64>> {
-        self.db.query_row(
-            "SELECT MIN(next_try) FROM mms_notices WHERE message IS NULL",
-            [],
-            |r| r.get(0),
-        )
-    }
-
     /// A fetch failed: try again at `next_try`.
     pub fn mms_retry(&self, transaction_id: &str, next_try: i64) -> rusqlite::Result<()> {
         self.db.execute(
@@ -461,12 +436,7 @@ impl Store {
             .prepare("SELECT path FROM message_parts")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let pending = self
-            .db
-            .prepare("SELECT transaction_id FROM mms_notices WHERE message IS NULL")?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok((paths, pending))
+        Ok((paths, self.mms_open()?))
     }
 
     /// Ids of messages that have parts, for clearing away files whose
@@ -1143,6 +1113,7 @@ mod tests {
         );
         s.mms_retry("T1", 200).unwrap();
         // T2 expired at 150
+        assert_eq!(s.mms_expire(160).unwrap(), ["T2"]);
         assert!(s.mms_due(160).unwrap().is_empty());
         let due = s.mms_due(200).unwrap();
         assert_eq!((due.len(), due[0].attempts), (1, 1));

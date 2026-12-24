@@ -40,6 +40,8 @@ pub struct Fetched {
     /// The text parts, joined, and the subject in front.
     pub text: String,
     pub parts: Vec<MmsPart>,
+    /// Everybody it went to, him too.
+    pub recipients: usize,
 }
 
 #[derive(Debug)]
@@ -57,6 +59,54 @@ impl std::fmt::Display for Failure {
             Failure::Never(e) => write!(f, "{e}"),
         }
     }
+}
+
+/// How many parts and how much text one message can bring.
+const PARTS_MAX: usize = 64;
+const TEXT_MAX: usize = 64 << 10;
+
+/// What the first octets of a file say that it is. The sender's word for it
+/// counts for nothing.
+fn picture_kind(data: &[u8]) -> Option<&'static str> {
+    let brand = data.get(4..12).filter(|b| b.starts_with(b"ftyp"));
+    Some(match data {
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "image/png",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'B', b'M', ..] => "image/bmp",
+        _ if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") => "image/webp",
+        _ => match &brand?[4..] {
+            b"heic" | b"heix" | b"mif1" | b"msf1" => "image/heic",
+            _ => return None,
+        },
+    })
+}
+
+/// The type to keep a part under.
+fn checked_kind(claimed: String, data: &[u8]) -> String {
+    match picture_kind(data) {
+        Some(kind) => kind.into(),
+        None if claimed.starts_with("image/") => "application/octet-stream".into(),
+        None => claimed,
+    }
+}
+
+/// Whether `location` is at the same company as the MMSC: the same address, or
+/// a name under the same domain.
+pub fn same_house(location: &str, mmsc: &str) -> bool {
+    let host = |url| http::parse_url(url).map(|u| u.host.to_ascii_lowercase());
+    let (Ok(a), Ok(b)) = (host(location), host(mmsc)) else {
+        return false;
+    };
+    let number = |h: &str| h.parse::<IpAddr>().is_ok();
+    if a == b || number(&a) || number(&b) {
+        return a == b;
+    }
+    // "t-mobile.com"; and three words of "mms.o2.co.uk".
+    let words: Vec<&str> = b.trim_end_matches('.').split('.').collect();
+    let short = words.len() > 2 && words[words.len() - 2].len() <= 3;
+    let domain = words[words.len().saturating_sub(if short { 3 } else { 2 })..].join(".");
+    domain.contains('.') && a.trim_end_matches('.').ends_with(&format!(".{domain}"))
 }
 
 /// The URL to GET for a notice.
@@ -174,7 +224,7 @@ fn keep(message: &Message, dir: &Path) -> io::Result<(String, Vec<MmsPart>)> {
         .create(dir)?;
     let mut texts = Vec::new();
     let mut parts = Vec::new();
-    for (i, part) in message.parts.iter().enumerate() {
+    for (i, part) in message.parts.iter().enumerate().take(PARTS_MAX) {
         let media = part.content_type.media.to_ascii_lowercase();
         if media == "application/smil" {
             continue;
@@ -190,6 +240,7 @@ fn keep(message: &Message, dir: &Path) -> io::Result<(String, Vec<MmsPart>)> {
             }
             continue;
         }
+        let media = checked_kind(media, &part.data);
         let given = part
             .content_type
             .name
@@ -216,11 +267,28 @@ fn keep(message: &Message, dir: &Path) -> io::Result<(String, Vec<MmsPart>)> {
             format!("{subject}\n{text}")
         };
     }
+    if let Some((end, _)) = text.char_indices().nth(TEXT_MAX) {
+        text.truncate(end);
+    }
     Ok((text, parts))
 }
 
 /// Fetches, keeps and answers one message.
 pub fn run(job: &Job) -> Result<Fetched, Failure> {
+    let fetched = get_message(job)?;
+    // Failing it only means the MMSC may send the notice again, which the
+    // store knows.
+    if job.notify_url.is_some()
+        && let Err(e) = answer(job)
+    {
+        crate::daemon::log(format!("MMS answer: {e}"));
+    }
+    Ok(fetched)
+}
+
+/// Fetches and keeps one message. The network must hear of it by `answer`, once
+/// the message is in the store: after that it may delete its copy.
+pub fn get_message(job: &Job) -> Result<Fetched, Failure> {
     let url = message_url(
         &job.location,
         &job.transaction_id,
@@ -232,24 +300,26 @@ pub fn run(job: &Job) -> Result<Fetched, Failure> {
     let _ = fs::remove_dir_all(&job.dir);
     let (text, parts) =
         keep(&message, &job.dir).map_err(|e| Failure::Again(format!("writing parts: {e}")))?;
-    // The answer: failing it only means the MMSC may send the notice again,
-    // which the store knows.
-    if let Some(to) = &job.notify_url {
-        let answer = pdu::notifyresp(&job.transaction_id, pdu::STATUS_RETRIEVED);
-        let mut headers = vec![USER_AGENT.to_owned()];
-        headers.extend(job.headers.iter().cloned());
-        match send(job, "POST", to, &headers, Some((MMS_TYPE, &answer))) {
-            Ok(r) if r.status / 100 == 2 => {}
-            Ok(r) => crate::daemon::log(format!("MMS answer: HTTP {}", r.status)),
-            Err(e) => crate::daemon::log(format!("MMS answer: {e}")),
-        }
-    }
     Ok(Fetched {
         sender: message.headers.from.clone(),
         date: message.headers.date,
         text,
         parts,
+        recipients: message.headers.to.len() + message.headers.cc.len(),
     })
+}
+
+/// Tells the MMSC that the message was fetched (m-notifyresp-ind, Retrieved).
+pub fn answer(job: &Job) -> Result<(), String> {
+    let to = job.notify_url.as_deref().ok_or("no address for it")?;
+    let answer = pdu::notifyresp(&job.transaction_id, pdu::STATUS_RETRIEVED);
+    let mut headers = vec![USER_AGENT.to_owned()];
+    headers.extend(job.headers.iter().cloned());
+    match send(job, "POST", to, &headers, Some((MMS_TYPE, &answer))) {
+        Ok(r) if r.status / 100 == 2 => Ok(()),
+        Ok(r) => Err(format!("HTTP {}", r.status)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// A directory name for a transaction id: hex of its bytes, so nothing in it
@@ -278,6 +348,33 @@ mod tests {
             "http://m/x?message-id="
         );
         assert_eq!(message_url("http://m/abc", "T1", true), "http://m/abc");
+    }
+
+    #[test]
+    fn a_picture_is_what_its_octets_say() {
+        let kind = |claimed: &str, data: &[u8]| checked_kind(claimed.into(), data);
+        assert_eq!(kind("image/png", &[0xff, 0xd8, 0xff, 0xe0]), "image/jpeg");
+        assert_eq!(kind("text/html", b"GIF89a"), "image/gif");
+        assert_eq!(kind("image/heic", b"\0\0\0\x18ftypheic"), "image/heic");
+        assert_eq!(kind("image/jpeg", b"<html>"), "application/octet-stream");
+        assert_eq!(kind("image/svg+xml", b"<svg>"), "application/octet-stream");
+        assert_eq!(kind("image/webp", b"RIFF"), "application/octet-stream");
+        assert_eq!(kind("text/x-vcard", b"BEGIN:VCARD"), "text/x-vcard");
+        assert_eq!(kind("image/jpeg", b""), "application/octet-stream");
+    }
+
+    #[test]
+    fn only_the_phone_companys_own_address_is_called_on() {
+        let mmsc = "http://mms.msg.eng.t-mobile.com/mms/wapenc";
+        let at = |host: &str| same_house(&format!("http://{host}/mms/x?T=1"), mmsc);
+        assert!(at("atl4mosget.msg.eng.t-mobile.com") && at("T-Mobile.com.t-mobile.com"));
+        assert!(!at("evil.example") && !at("t-mobile.com.evil.example"));
+        assert!(!at("nott-mobile.com") && !at("192.0.2.1") && !at("127.0.0.1"));
+        assert!(!same_house("https://mms.msg.eng.t-mobile.com/x", mmsc));
+        assert!(!same_house("http://user@evil.example/x", mmsc));
+        assert!(same_house("http://192.0.2.1:81/x", "http://192.0.2.1/m"));
+        let uk = "http://mmsc.mms.o2.co.uk:8002";
+        assert!(same_house("http://a.o2.co.uk/x", uk) && !same_house("http://evil.co.uk/x", uk));
     }
 
     #[test]

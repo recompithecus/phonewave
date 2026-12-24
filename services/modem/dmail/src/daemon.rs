@@ -28,6 +28,8 @@ use crate::sms::store::Store;
 use crate::sms::{pdu, wms};
 use crate::{apn, data, location, modem, network, nm, nmea, resolved, voice, xtra};
 
+mod mms;
+
 const SETUP: &str = "/usr/lib/dmail/modem-setup";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVICES_TIMEOUT: Duration = Duration::from_secs(30);
@@ -130,6 +132,10 @@ enum Event {
     /// NetworkManager came on the bus, or back.
     NetworkManager,
     Command(Command),
+    /// A fetch or an answer ended.
+    Mms(mms::Done),
+    /// Time to look for MMS work.
+    MmsDue,
     ModemGone,
     Retry,
     Stop,
@@ -443,6 +449,7 @@ impl Daemon<'_> {
             calls: Vec::new(),
             ims: Registration::Off,
             gnss: None,
+            mms: mms::Fetching::new(),
             events,
             _tasks: tasks,
         };
@@ -473,7 +480,7 @@ impl Daemon<'_> {
         let end = loop {
             let commands = &self.commands;
             let signals = &mut self.signals;
-            let retry_at = life.retry_at;
+            let (retry_at, mms_at) = (life.retry_at, life.mms.at);
             let event = future::or(
                 future::or(
                     async { rx.recv().await.unwrap_or(Event::ModemGone) },
@@ -484,13 +491,7 @@ impl Daemon<'_> {
                         signals.next().await;
                         Event::Stop
                     },
-                    async {
-                        match retry_at {
-                            Some(at) => Timer::at(at).await,
-                            None => future::pending::<Instant>().await,
-                        };
-                        Event::Retry
-                    },
+                    future::or(timer(retry_at, Event::Retry), timer(mms_at, Event::MmsDue)),
                 ),
             );
             match event.await {
@@ -512,6 +513,8 @@ impl Daemon<'_> {
                     break End::Restart;
                 }
                 Event::Command(c) => life.on_command(self, &mut props, c).await,
+                Event::Mms(done) => life.on_mms(self, done),
+                Event::MmsDue => life.next_mms(self).await,
                 Event::Retry => {
                     life.retry_at = None;
                     life.connect(self).await;
@@ -536,6 +539,15 @@ impl Daemon<'_> {
         });
         Ok(end)
     }
+}
+
+/// `event` once it is time; never without a time.
+async fn timer(at: Option<Instant>, event: Event) -> Event {
+    match at {
+        Some(at) => Timer::at(at).await,
+        None => future::pending::<Instant>().await,
+    };
+    event
 }
 
 /// The usim on the SIM in `slot` (1-based) among `cards`, if there is one.
@@ -1059,6 +1071,7 @@ struct Life {
     ims: Registration,
     /// The modem's GNSS engine, if it has one.
     gnss: Option<Gnss>,
+    mms: mms::Fetching,
     events: Sender<Event>,
     _tasks: Vec<Task<()>>,
 }
@@ -1482,6 +1495,7 @@ impl Life {
         match self.start_session(d).await {
             Ok(s) => {
                 self.retry = FIRST_RETRY;
+                self.mms.look_now();
                 let apn = self.apn.clone().unwrap_or_default();
                 d.update_data(|p| {
                     p.state = "connected".into();
@@ -2090,6 +2104,7 @@ impl Life {
                 }
             }
         }
+        self.mms.look_now();
     }
 
     /// Reads one message the modem stored. It stays where it is: the store
@@ -2163,7 +2178,7 @@ pub(crate) async fn receive(d: &Daemon<'_>, tpdu: &[u8], announce: bool) {
 const MMS_EXPIRY: i64 = 7 * 24 * 60 * 60;
 
 /// 8-bit data to an application port. A WAP push of an MMS notice is kept
-/// until the message is fetched (on a SIT modem; see sit::life). A push
+/// until the message is fetched (daemon::mms, sit::life). A push
 /// split over several SMS waits in the store for its other parts: the SMS
 /// are acked as they come, so a part held only in memory would be lost.
 /// Every backend sends its port data here.
@@ -2207,25 +2222,34 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
     };
     let now = now();
     let expires = match n.expiry {
-        Some(Expiry::At(t)) => t,
+        // One that is over already comes from a wrong clock.
+        Some(Expiry::At(t)) if t > now => t,
+        Some(Expiry::At(_)) => now + 24 * 60 * 60,
         Some(Expiry::After(s)) => now.saturating_add(s.min(i64::MAX as u64) as i64),
         None => now + MMS_EXPIRY,
-    };
+    }
+    .min(now + MMS_EXPIRY);
     let sender = n.from.as_deref().unwrap_or(&p.sender);
-    let kept = d.store.lock().unwrap().mms_notice(
-        &n.transaction_id,
-        &n.location,
-        sender,
-        n.size,
-        now,
-        expires,
-    );
+    let id = &n.transaction_id;
+    let store = d.store.lock().unwrap();
+    let kept = store
+        .mms_notice(id, &n.location, sender, n.size, now, expires)
+        .and_then(|new| match new {
+            true => {
+                log(format!(
+                    "MMS notice: {} octets to fetch",
+                    n.size.unwrap_or(0)
+                ));
+                mms::queue::came(&store, id)
+            }
+            false => {
+                log("MMS notice again: known");
+                mms::queue::came_again(&store, id, now).map(|()| None)
+            }
+        });
     match kept {
-        Ok(true) => log(format!(
-            "MMS notice: {} octets to fetch",
-            n.size.unwrap_or(0)
-        )),
-        Ok(false) => log("MMS notice again: known"),
+        Ok(Some((id, peer, state))) => d.bus.mms_notice_changed(&id, &peer, state),
+        Ok(None) => {}
         Err(e) => log(format!("storing an MMS notice: {e}")),
     }
 }
