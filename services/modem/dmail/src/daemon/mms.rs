@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::mms::queue::{self, Work};
+use crate::mms::send::{self, Outgoing};
 use crate::mms::{self, fetch};
 use crate::sms::store::FETCHED;
 
@@ -14,6 +15,7 @@ const NO_SERVER: Duration = Duration::from_secs(60 * 60);
 pub(super) enum Done {
     Fetched(MmsNotice, Result<fetch::Fetched, fetch::Failure>),
     Answered(String, u32, Result<(), String>),
+    Sent(u64, Result<(), send::Failure>),
 }
 
 /// The MMS work of one life of the modem. One piece at a time.
@@ -113,10 +115,23 @@ impl Life {
     }
 
     pub(super) fn on_mms(&mut self, d: &Daemon<'_>, done: Done) {
+        // Sending goes beside the rest.
+        if let Done::Sent(id, result) = done {
+            let state = result
+                .as_ref()
+                .map_or_else(send::Failure::state, |()| "sent");
+            match result {
+                Ok(()) => log(format!("MMS {id}: sent")),
+                Err(e) => log(format!("MMS {id}: {e}")),
+            }
+            kept(d.store.lock().unwrap().set_state(id, state));
+            return d.bus.message_changed(id, state);
+        }
         self.mms.busy = false;
         self.mms.look_now();
         let mut store = d.store.lock().unwrap();
         match done {
+            Done::Sent(..) => {}
             Done::Fetched(notice, Ok(f)) => {
                 let size: u64 = f.parts.iter().map(|p| p.3).sum();
                 log(format!(
@@ -148,6 +163,46 @@ impl Life {
                 ));
             }
         }
+    }
+
+    /// Stores and sends a message with files. Without a way to the MMSC nothing is
+    /// kept, so the app can ask again later.
+    pub(super) async fn send_mms(
+        &mut self,
+        d: &Daemon<'_>,
+        message: Outgoing,
+    ) -> Result<u64, Error> {
+        if !self.connected() {
+            return Err(Error::NotReady("no mobile data".into()));
+        }
+        let (mmsc, proxy) = self.picture_server().await.ok_or(Error::NotSupported(
+            "no MMSC is known for this access point".into(),
+        ))?;
+        let failed = |e: String| Error::Failed(format!("keeping the message: {e}"));
+        let transaction = send::transaction_id().map_err(|e| failed(e.to_string()))?;
+        let dir = fetch::dir_for(&mms::dir(), &transaction);
+        let kept = send::store(&mut d.store.lock().unwrap(), &message, &dir, now());
+        let (id, to) = kept.map_err(failed)?;
+        let message = Outgoing { to, ..message };
+        let job = fetch::Job {
+            transaction_id: transaction,
+            location: String::new(),
+            notify_url: Some(mmsc),
+            append_transaction_id: false,
+            proxy,
+            headers: vec![],
+            link: LINK,
+            dns: self.dns.clone(),
+            dir,
+        };
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = send::check(&message)
+                .map_err(send::Failure::Refused)
+                .and_then(|()| send::run(&job, &message, now()));
+            let _ = events.send_blocking(Event::Mms(Done::Sent(id, result)));
+        });
+        Ok(id)
     }
 
     /// The MMSC of the session's access point, and its proxy.

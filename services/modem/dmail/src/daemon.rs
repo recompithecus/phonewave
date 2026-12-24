@@ -283,6 +283,9 @@ impl Daemon<'_> {
                     self.set_delivery_reports(enabled, reply).await;
                 }
                 Command::Send(id) => fail_send(&self.bus, &self.store, id).await,
+                Command::SendMms(_, reply) => {
+                    let _ = reply.try_send(Err(Error::NotReady("the modem failed".into())));
+                }
                 Command::Dial(_, reply) => {
                     let _ = reply.try_send(Err(Error::NotReady("the modem failed".into())));
                 }
@@ -1975,6 +1978,9 @@ impl Life {
                     let _ = reply.try_send(done.map_err(call_error));
                 })
                 .detach();
+            }
+            Command::SendMms(message, reply) => {
+                let _ = reply.try_send(self.send_mms(d, message).await);
             }
             Command::Send(id) => {
                 let report = d.settings.delivery_reports;
