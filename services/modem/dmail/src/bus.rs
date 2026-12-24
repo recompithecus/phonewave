@@ -417,7 +417,9 @@ impl Messages {
     }
 
     /// Stores the message as `sending` and returns its id; MessageChanged
-    /// follows with `sent` or `failed`, and with delivery reports on, later
+    /// follows with `sent`; `unsent`, when nothing left because no network takes a
+    /// text now, so that it can go again later; `refused`, when the network said no;
+    /// or `failed`, when nobody knows. With delivery reports on, later
     /// `delivered`, `undelivered` or `expired`.
     async fn send(&self, peer: String, text: String) -> Result<u64, Error> {
         if text.is_empty() {

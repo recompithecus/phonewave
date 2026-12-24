@@ -65,6 +65,18 @@ impl Serving {
         self.packet == 1
     }
 
+    /// The kind of cell, for the journal. `shown` is what `shown_technology` says:
+    /// `5g` stands for two kinds.
+    pub fn cell(&self, shown: Technology) -> &'static str {
+        let has = |radio| self.registered() && self.radios.contains(&radio);
+        match (has(RADIO_LTE), has(RADIO_5GNR), shown) {
+            (true, true, _) | (true, _, Technology::G5) => "LTE with a 5G leg",
+            (true, ..) => "LTE",
+            (_, true, _) => "5G standalone",
+            _ => "no LTE or 5G",
+        }
+    }
+
     pub fn technology(&self) -> Technology {
         if !self.registered() {
             return Technology::None;
@@ -121,12 +133,20 @@ pub async fn serving(nas: &Client) -> Result<Serving, Error> {
     parse_serving(&nas.call(Message::request(SERVING_SYSTEM), TIMEOUT).await?)
 }
 
-/// Signal strength, 0 to 100: RSRP on LTE, RSSI on 2G and 3G.
+/// What stands for "no value" in the modem's signal fields.
+const NO_VALUE: i16 = i16::MIN;
+
+/// Signal strength, 0 to 100: RSRP on LTE and 5G, RSSI on 2G and 3G. None when the
+/// modem gives no value, which is not the same as 0.
 pub fn parse_signal(msg: &Message) -> Option<u8> {
     let percent =
         |value: i32, low: i32, high: i32| ((value - low) * 100 / (high - low)).clamp(0, 100) as u8;
-    if let Some(lte) = msg.tlv(0x14).filter(|v| v.len() >= 4) {
-        let rsrp = i16::from_le_bytes([lte[2], lte[3]]);
+    let word = |v: &[u8], at: usize| Some(i16::from_le_bytes([*v.get(at)?, *v.get(at + 1)?]));
+    // With a 5G leg both come: the cell that the phone is on is the LTE one.
+    let lte = msg.tlv(0x14).and_then(|v| word(v, 2));
+    let nr = msg.tlv(0x17).and_then(|v| word(v, 0));
+    let known = |rsrp: &i16| *rsrp != NO_VALUE && *rsrp < 0;
+    if let Some(rsrp) = lte.filter(known).or(nr.filter(known)) {
         return Some(percent(rsrp.into(), -140, -98));
     }
     [0x13, 0x12]
@@ -162,6 +182,24 @@ pub async fn signal(nas: &Client) -> Result<Option<u8>, Error> {
         Err(Error::Qmi(INFORMATION_UNAVAILABLE)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// The state of the network in words, for the journal beside a text that did not
+/// go: the kind of cell, the signal, and nothing that tells where the phone is.
+pub async fn describe(nas: &Client) -> String {
+    let cell = match serving(nas).await {
+        Ok(s) => match shown_technology(nas, &s).await {
+            Ok(shown) => s.cell(shown),
+            Err(_) => s.cell(s.technology()),
+        },
+        Err(_) => "unknown",
+    };
+    let signal = match signal(nas).await {
+        Ok(Some(percent)) => format!("{percent} %"),
+        Ok(None) => "no value".into(),
+        Err(e) => format!("unknown ({e})"),
+    };
+    format!("cell {cell}, signal {signal}")
 }
 
 pub const VOICE_CENTRIC: u32 = 1;
@@ -350,6 +388,14 @@ mod tests {
         let gsm = Message::request(SIGNAL_INFO).with(0x12, [(-82i8) as u8]);
         assert_eq!(parse_signal(&gsm), Some(50));
         assert_eq!(parse_signal(&Message::request(SIGNAL_INFO)), None);
+        // 5G alone: the same level, in a field of its own.
+        let nr = Message::request(SIGNAL_INFO).with(0x17, [0x89, 0xff, 0, 0]);
+        assert_eq!(parse_signal(&nr), Some(50));
+        let both = nr.with(0x14, [0xc0, 0xf6, 0x9e, 0xff, 0, 0]);
+        assert_eq!(parse_signal(&both), Some(100));
+        // No value is no zero.
+        let none = Message::request(SIGNAL_INFO).with(0x17, [0, 0x80, 0, 0x80]);
+        assert_eq!(parse_signal(&none), None);
     }
 
     #[test]
@@ -374,5 +420,31 @@ mod tests {
         let r = parse_reject(&msg).unwrap();
         assert_eq!((r.domain, r.cause_name()), (2, "PS services not allowed"));
         assert_eq!(r.to_string(), "4G data: PS services not allowed (cause 7)");
+    }
+
+    #[test]
+    fn names_the_kind_of_cell() {
+        let on = |radios: &[u8]| Serving {
+            registration: 1,
+            packet: 1,
+            radios: radios.to_vec(),
+            roaming: None,
+            plmn: None,
+        };
+        let (lte, nr) = (on(&[RADIO_LTE]), on(&[RADIO_5GNR]));
+        assert_eq!(lte.cell(Technology::G4), "LTE");
+        assert_eq!(lte.cell(Technology::G5), "LTE with a 5G leg");
+        assert_eq!(
+            on(&[RADIO_LTE, RADIO_5GNR]).cell(Technology::G5),
+            "LTE with a 5G leg"
+        );
+        assert_eq!(nr.cell(Technology::G5), "5G standalone");
+        // Both are shown alike.
+        assert_eq!(nr.technology(), Technology::G5);
+        let searching = Serving {
+            registration: 2,
+            ..nr
+        };
+        assert_eq!(searching.cell(Technology::None), "no LTE or 5G");
     }
 }
