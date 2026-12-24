@@ -25,6 +25,7 @@ use crate::netlink::{self, Netlink, RouteWatch};
 use crate::qmi::{self, Client, Message, service};
 use crate::qrtr::{self, Addr, Event as QrtrEvent, Lookup, Service};
 use crate::sim::{self, Pin};
+use crate::sms::send::Failure;
 use crate::sms::store::{MmsNotice, Store};
 use crate::sms::{pdu, wms};
 use crate::{apn, data, location, modem, network, nm, nmea, resolved, voice, xtra};
@@ -440,6 +441,7 @@ impl Daemon<'_> {
             qmap: self.device.data.qmap().ok_or("qmap is \"v4\" or \"v5\"")?,
             sim: Sim::Missing,
             attached: false,
+            cell: "",
             port_ready: false,
             apn: None,
             session: None,
@@ -1053,6 +1055,8 @@ struct Life {
     sim: Sim,
     /// Registered with packet service attached.
     attached: bool,
+    /// The kind of cell it is on.
+    cell: &'static str,
     /// The data port is open and framed; once per modem life.
     port_ready: bool,
     apn: Option<String>,
@@ -1293,14 +1297,15 @@ impl Life {
         }
         match network::serving(&self.m.nas).await {
             Ok(s) => {
-                let technology = match network::shown_technology(&self.m.nas, &s).await {
+                let shown = match network::shown_technology(&self.m.nas, &s).await {
                     Ok(technology) => technology,
                     Err(e) => {
                         log(format!("system info: {e}"));
                         s.technology()
                     }
-                }
-                .as_str();
+                };
+                let cell = s.cell(shown);
+                let technology = shown.as_str();
                 let radio_changed = technology != props.technology;
                 let was = (props.state.clone(), props.technology.clone(), self.attached);
                 props.technology = technology.into();
@@ -1325,16 +1330,22 @@ impl Life {
                 }
                 self.attached = attached;
                 props.attached = attached;
-                if was != (props.state.clone(), technology.into(), attached) {
+                let moved = std::mem::replace(&mut self.cell, cell) != cell;
+                if moved || was != (props.state.clone(), technology.into(), attached) {
                     let packet = if attached { "attached" } else { "detached" };
                     log(format!(
-                        "network: {}, {technology}, packet service {packet}",
-                        props.state
+                        "network: {}, {technology} ({}), packet service {packet}",
+                        props.state, self.cell
                     ));
                 }
-                if radio_changed {
+                // Two kinds of cell show the same technology.
+                if radio_changed || moved {
                     props.signal = match network::signal(&self.m.nas).await {
-                        Ok(signal) => signal.unwrap_or(0),
+                        Ok(Some(signal)) => signal,
+                        Ok(None) => {
+                            log("signal: the modem gives no value; shown as 0");
+                            0
+                        }
                         Err(e) => {
                             log(format!("signal: {e}"));
                             0
@@ -1987,9 +1998,10 @@ impl Life {
                 let task = send(
                     d.bus.clone(),
                     d.store.clone(),
-                    self.m.wms.clone(),
+                    (self.m.wms.clone(), self.m.nas.clone()),
                     id,
                     report,
+                    self.ims == Registration::Registered,
                 );
                 d.ex.spawn(task).detach();
             }
@@ -2302,8 +2314,15 @@ async fn settle(d: &Daemon<'_>, r: &pdu::StatusReport) {
 }
 
 /// Sends a stored outgoing message, part by part; with `report`, every part
-/// asks for a status report.
-async fn send(bus: Bus, store: Arc<Mutex<Store>>, wms: Rc<Client>, id: u64, report: bool) {
+/// asks for a status report. `ims`: IMS can carry it where the network cannot.
+async fn send(
+    bus: Bus,
+    store: Arc<Mutex<Store>>,
+    (wms, nas): (Rc<Client>, Rc<Client>),
+    id: u64,
+    report: bool,
+    ims: bool,
+) {
     let message = store.lock().unwrap().outgoing(id);
     let parts = match message {
         Ok(Some((peer, text))) => pdu::encode_submit(&peer, &text, (now() & 0xff) as u8, report)
@@ -2311,44 +2330,43 @@ async fn send(bus: Bus, store: Arc<Mutex<Store>>, wms: Rc<Client>, id: u64, repo
         Ok(None) => return,
         Err(e) => Err(e.to_string()),
     };
+    let one = async |part: &[u8], over_ims: bool| {
+        let answer = wms::raw_send(&wms, part, over_ims).await;
+        // Recorded as soon as it is out, before its report can arrive.
+        if let Ok((Ok(reference), _)) = &answer
+            && report
+            && let Err(e) = store.lock().unwrap().await_report(id, *reference)
+        {
+            log(format!("SMS {id}: {e}"));
+        }
+        answer
+    };
     let sent = match parts {
-        Ok(parts) => send_parts(&store, &wms, id, &parts, report).await,
-        Err(e) => Err(e),
+        Ok(parts) => crate::sms::send::parts(&parts, ims, one).await,
+        Err(e) => Err(Failure::Refused(e)),
     };
     let state = match sent {
-        Ok(()) => "sent",
+        Ok(over_ims) => {
+            if over_ims {
+                log(format!("SMS {id}: sent over IMS"));
+            }
+            "sent"
+        }
         Err(e) => {
-            log(format!("SMS {id} not sent: {e}"));
-            "failed"
+            // What the network was like decides what to mend.
+            let at = network::describe(&nas).await;
+            let ims = if ims { "registered" } else { "not registered" };
+            let (state, why) = (e.state(), e.why());
+            log(format!(
+                "SMS {id} not sent ({state}): {why}; {at}, IMS {ims}"
+            ));
+            e.state()
         }
     };
     if let Err(e) = store.lock().unwrap().set_state(id, state) {
         log(format!("SMS {id}: {e}"));
     }
     bus.message_changed(id, state);
-}
-
-/// Sends the parts in order. A part asking for a report is recorded as soon
-/// as it is out, before its report can arrive.
-async fn send_parts(
-    store: &Mutex<Store>,
-    wms: &Client,
-    id: u64,
-    parts: &[Vec<u8>],
-    report: bool,
-) -> Result<(), String> {
-    for part in parts {
-        match wms::raw_send(wms, part).await {
-            Ok((Ok(reference), _)) => {
-                if report && let Err(e) = store.lock().unwrap().await_report(id, reference) {
-                    log(format!("SMS {id}: {e}"));
-                }
-            }
-            Ok((Err(e), cause)) => return Err(format!("{e}, cause {cause:?}")),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Ok(())
 }
 
 impl Life {

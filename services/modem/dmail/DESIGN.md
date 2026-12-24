@@ -126,7 +126,11 @@ info with thresholds, not polling.
 not. System Info says so: EUTRA with NR5G availability (TLV 0x4e) set, DCNR
 restriction (0x4f) not set. The leg itself joins only while data moves.
 
-Signal is 0–100, from RSRP on LTE and NR, RSSI on 2G and 3G.
+`5g` is thus two kinds of cell. The journal names the kind with each change: `LTE`, `LTE with a 5G leg` or `5G
+standalone`.
+
+Signal is 0–100, from RSRP on LTE and NR, RSSI on 2G and 3G. The property has no
+way to say "no value", so it shows 0 then, and the journal says so.
 
 Aston has no 5G: it tops out at `4g`.
 
@@ -261,7 +265,19 @@ Receive:
 
 Send: GSM 7-bit when every character fits, else UCS-2. Long texts are split
 with concatenation headers. The SMSC comes from the SIM. State goes
-`sending`, then `sent` or `failed`, the cause in the journal.
+`sending`, then `sent`, `unsent`, `refused` or `failed`, the cause in the journal.
+
+The modem does not choose between the network's own way for SMS and IMS: the
+request says which. dmail asks for the network's way first. When the modem
+answers NetworkNotReady (0x35) or DeviceNotReady (0x34) to the first part, nothing
+left, and if IMS is registered the whole text goes over IMS. Seen on nx809j,
+2026-12-24, three times in four minutes with `State` registered and `Signal` 0.
+Not known yet: whether the cell took no SMS (5G standalone) or there was no
+reception. The journal names the kind of cell, the signal and IMS beside each text
+that did not go, to tell. `unsent` means that nothing left, so an app can send it again:
+only NetworkNotReady and DeviceNotReady to the first part prove that. `refused`
+is a clear no of the network, or a text the modem cannot read. After every other
+error, and once a part is out, nobody knows, and the state is `failed`.
 
 Delivery reports: off by default, `Messages1.SetDeliveryReports` turns them
 on. Each report is an SMS from the network. When on:
@@ -864,9 +880,9 @@ Unix seconds, connected 0 if it never did.
 Call states: `dialing`, `alerting` (the other phone rings), `incoming`,
 `waiting` (incoming during another call), `active`, `held`, `ending`.
 
-Message states: `sending`, `sent`, `failed`, `refused` (an MMS that surely reached
-nobody), `delivered`, `undelivered` and
-`expired` going out; `received` coming in. Peers in signals are conversation
+Message states: `sending`, `sent`, `unsent` (nothing left; it can go again),
+`refused` (it reached nobody, and will not), `failed` (nobody knows), `delivered`,
+`undelivered` and `expired` going out; `received` coming in. Peers in signals are conversation
 peers, as `ListConversations` names them. `before` 0 means the newest.
 
 Access: root and the `dmail` group. Device config puts the phone's user in it.
