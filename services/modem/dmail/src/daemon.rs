@@ -21,8 +21,9 @@ use crate::bus::{self, Bus, Command, Error, LocationProps, ModemProps, Reply, no
 use crate::config::{self, Device, Qmap, Settings};
 use crate::ims::{self, Registration};
 use crate::netlink::{self, Netlink, RouteWatch};
+use crate::phonebook::Phonebook;
 use crate::qmi::{self, Client, Message, service};
-use crate::qrtr::{self, Addr, Event as QrtrEvent, Lookup, Service};
+use crate::qrtr::{Addr, Event as QrtrEvent, Lookup, Service};
 use crate::sim::{self, Pin};
 use crate::sms::store::Store;
 use crate::sms::{pdu, wms};
@@ -124,6 +125,8 @@ enum Event {
     Wms(Message),
     Voice(Message),
     Gnss(Message),
+    /// The modem registered its GNSS engine after dmail looked for it.
+    GnssUp(Addr),
     Ims(Registration),
     /// The IPv4 routing table changed.
     Routes,
@@ -290,6 +293,7 @@ impl Daemon<'_> {
                     self.location.remove(&name);
                     let _ = reply.try_send(Ok(()));
                 }
+                Command::Contacts(request) => request.refuse_closed(),
                 Command::NameLost(name) => {
                     self.location.remove(&name);
                 }
@@ -446,6 +450,7 @@ impl Daemon<'_> {
             ims: Registration::Off,
             gnss: None,
             events,
+            phonebook: None,
             _tasks: tasks,
         };
         life.find_gnss(self).await;
@@ -456,6 +461,7 @@ impl Daemon<'_> {
             log(e);
         }
         if life.sim == Sim::Ready {
+            life.open_phonebook(self);
             life.read_number(&mut props).await;
         }
         life.refresh_network(self, &mut props).await;
@@ -502,6 +508,7 @@ impl Daemon<'_> {
                 Event::Wms(msg) => life.on_wms(self, msg).await,
                 Event::Voice(msg) => life.on_voice(self, msg).await,
                 Event::Gnss(msg) => life.on_gnss(self, msg).await,
+                Event::GnssUp(addr) => life.gnss_up(self, addr).await,
                 Event::Ims(r) => life.on_ims(self, &mut props, r).await,
                 Event::Routes => life.follow_routes(self).await,
                 Event::NetworkManager => life.networkmanager_started(self).await,
@@ -529,6 +536,7 @@ impl Daemon<'_> {
         self.bus
             .update_location(|p| *p = LocationProps::with_state("unavailable"));
         life.end_session().await;
+        life.close_phonebook(self);
         // The modem's calls went with it.
         life.update_calls(self, Vec::new()).await;
         self.publish_data(if self.settings.data_enabled {
@@ -1065,6 +1073,8 @@ struct Life {
     /// The modem's GNSS engine, if it has one.
     gnss: Option<Gnss>,
     events: Sender<Event>,
+    /// The open SIM's.
+    phonebook: Option<Phonebook>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -1234,6 +1244,7 @@ impl Life {
             self.sim_ready(d, props).await;
         } else {
             props.number.clear();
+            self.close_phonebook(d);
             self.end_session().await;
             self.refresh_network(d, props).await;
             self.connect(d).await;
@@ -1242,10 +1253,25 @@ impl Life {
 
     /// What follows the SIM becoming usable.
     async fn sim_ready(&mut self, d: &Daemon<'_>, props: &mut ModemProps) {
+        self.open_phonebook(d);
         self.read_number(props).await;
         self.refresh_network(d, props).await;
         self.import_stored(d).await;
         self.connect(d).await;
+    }
+
+    /// Reads the SIM that just opened.
+    fn open_phonebook(&mut self, d: &Daemon<'_>) {
+        let files = sim::SimFiles(self.m.uim.clone());
+        self.phonebook = Some(Phonebook::open(d.ex, d.bus.clone(), files));
+        d.bus.contacts_changed();
+    }
+
+    /// Forgets what was read from a SIM no longer open.
+    fn close_phonebook(&mut self, d: &Daemon<'_>) {
+        if self.phonebook.take().is_some() {
+            d.bus.contacts_changed();
+        }
     }
 
     /// The open SIM's own number, for Modem1.Number.
@@ -1938,6 +1964,10 @@ impl Life {
                     log(format!("location: {e:?}"));
                 }
             }
+            Command::Contacts(request) => match &self.phonebook {
+                Some(book) => book.ask(request),
+                None => request.refuse_closed(),
+            },
             // This modem fetches no MMS.
             Command::Unlocked => {}
             Command::Hold(id, hold, reply) => {
@@ -2038,6 +2068,7 @@ impl Life {
         self.retry = FIRST_RETRY;
         self.apn = None;
         self.sim = Sim::Missing;
+        self.close_phonebook(d);
         props.number.clear();
         if let Err(e) = self.open_sim(d, props).await {
             log(e);
@@ -2312,22 +2343,32 @@ async fn send_parts(
 }
 
 impl Life {
-    /// Looks for the modem's GNSS engine. With nobody wanting location it
-    /// makes sure the engine is locked, as it would be after a stop.
+    /// Looks for the modem's GNSS engine. Some modems register it only after
+    /// the services dmail waits for: then it is taken when it comes.
     async fn find_gnss(&mut self, d: &Daemon<'_>) {
-        let addr = match qrtr::find(service::LOC).await {
-            Ok(Some(s)) => s.addr,
-            Ok(None) => {
-                log("location: the modem has no GNSS engine");
-                d.bus
-                    .update_location(|p| *p = LocationProps::with_state("unavailable"));
-                return;
-            }
+        let lookup = match Lookup::new(service::LOC).await {
+            Ok(lookup) => lookup,
             Err(e) => {
                 log(format!("location: QRTR lookup: {e}"));
                 return;
             }
         };
+        match lookup.listed().await {
+            Ok(Some(s)) => self.gnss_up(d, s.addr).await,
+            Ok(None) => {
+                log("location: the modem lists no GNSS engine yet");
+                d.bus
+                    .update_location(|p| *p = LocationProps::with_state("unavailable"));
+                let task = watch_gnss(d.ex, lookup, self.events.clone());
+                self._tasks.push(task);
+            }
+            Err(e) => log(format!("location: QRTR lookup: {e}")),
+        }
+    }
+
+    /// Takes the GNSS engine. With nobody wanting location it makes sure the
+    /// engine is locked, as it would be after a stop.
+    async fn gnss_up(&mut self, d: &Daemon<'_>, addr: Addr) {
         self.gnss = Some(Gnss {
             addr,
             session: None,
@@ -2526,9 +2567,13 @@ async fn start_gnss(
         .map_err(qmi_error("unlocking the engine"))?;
     let started = async {
         let session = Rc::new(Client::new(addr).map_err(|e| format!("QMI client: {e}"))?);
-        location::register(&session)
+        let client = location::register(&session)
             .await
             .map_err(|e| format!("registering for reports: {e}"))?;
+        log(format!("location: registered as the {client} client"));
+        if let Err(e) = location::set_standalone(&session).await {
+            log(format!("location: asking for standalone positions: {e}"));
+        }
         match location::inject_time(&ctl).await {
             Ok(true) => log("location: gave the engine the time"),
             Ok(false) => log("location: the clock is not synchronized, no time for the engine"),
@@ -2566,6 +2611,26 @@ async fn lock_gnss(addr: Addr, if_needed: bool) {
         Ok(_) => {}
         Err(e) => log(format!("location: locking the engine: {e}")),
     }
+}
+
+/// Reports the GNSS engine once the modem registers it.
+fn watch_gnss(ex: &LocalExecutor<'static>, lookup: Lookup, tx: Sender<Event>) -> Task<()> {
+    ex.spawn(async move {
+        loop {
+            match lookup.next().await {
+                Ok(QrtrEvent::Up(s)) => {
+                    log("location: the modem registered its GNSS engine");
+                    let _ = tx.send(Event::GnssUp(s.addr)).await;
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log(format!("location: QRTR lookup: {e}"));
+                    return;
+                }
+            }
+        }
+    })
 }
 
 /// Passes the session's reports on. Its socket failing ends only the
