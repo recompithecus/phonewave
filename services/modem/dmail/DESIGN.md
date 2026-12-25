@@ -268,8 +268,8 @@ with concatenation headers. The SMSC comes from the SIM. State goes
 
 The modem does not choose between the network's own way for SMS and IMS: the
 request says which. dmail asks for the network's way first. When the modem
-answers NetworkNotReady (0x35) or DeviceNotReady (0x34) to the first part, nothing
-left, and if IMS is registered the whole text goes over IMS. Seen on nx809j,
+answers NetworkNotReady (0x35) or DeviceNotReady (0x34), that part did not leave,
+and if IMS is registered it goes over IMS, with those after it. Seen on nx809j,
 2026-12-24, three times in four minutes with `State` registered and `Signal` 0.
 Not known yet: whether the cell took no SMS (5G standalone) or there was no
 reception. The journal names the kind of cell, the signal and IMS beside each text
