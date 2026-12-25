@@ -140,9 +140,12 @@ update that brings a new one. Updates leave units alone after that, so what
 the user turns off stays off. A device turns on the services its hardware
 has from its boot image's tail ("The kernel's modules").
 
-Phones update from two signed repositories at `packages.denialwm.org`:
-`[denial]` (`arch/$arch`), Denial's releases, and `[denial-phone]`
-(`phone/$arch`), every package `recipes/` builds. Denial's
+Phones update from three signed repositories at `packages.denialwm.org`:
+`[denial]` (`arch/$arch`), Denial's releases, `[denial-phone]`
+(`phone/$arch`), every package `recipes/` builds, and `[denial-featured]`
+(the same folder), the recipes with `groups=(denial-featured)`: apps by other
+makers, which Packages features (`featured/`) and which are not Denial's own
+updates. Denial's
 `tools/denial-builder phone-packages` builds `[denial-phone]` from Phonewave,
 denial-apps and gpui `main` on the package builder, signs it with the
 Denial key and publishes it. A recipe whose versions are all published
@@ -151,7 +154,7 @@ already is downloaded, not built. The image itself installs the packages
 `tools/phone-install HOST RECIPE...` puts a recipe's packages on a running
 phone.
 
-pacman.conf includes both from `/etc/pacman.d/denial.conf`, a
+pacman.conf includes them from `/etc/pacman.d/denial.conf`, a
 phonewave-system file, before Arch Linux ARM's repositories:
 `usr/lib/phonewave-system/pacman-repos` puts the line there, from the image
 build and, on a phone made earlier, from a pacman hook on the
@@ -216,7 +219,13 @@ match a line of another tail file: the fingerprint session follows the
 `Worker=` of `fingerprint/sensor.conf`. `KEY=*` matches any value, for a
 program that reads its line itself: phonewave-system's `runtime-pm-auto=`
 (platform devices allowed to suspend at runtime, such as a USB controller)
-and `remoteproc-start=` (remote processors their driver leaves off). Unit names stay between packages,
+and `remoteproc-start=` (remote processors their driver leaves off).
+`restart-after=REASON` is for the early userspace: when the bootloader's
+`androidboot.bootreason` is exactly REASON, it restarts the phone before the
+system starts. The Tab Pro needs it: started by a cable (`usb`), its
+bootloader expects offline charging and does not load the radios' firmware.
+Only name a reason that a restart replaces, or the phone never starts; a
+held volume key still reaches the rescue. Unit names stay between packages,
 which update together, and never reach a boot image; a phone without the
 package starts nothing. `phonewave-tail --tail DIR --print` lists what a
 tail turns on, and `image/tests/phonewave-tail` checks every device's;
@@ -394,8 +403,16 @@ its setup instead of the lock screen. No "configured" flag.
   how in its tail, `denial/ambient-display.json`, which phonewave-system
   copies to `/etc/denial` at boot; the panel driver's `ambient` switch is the
   video group's. Without the file Denial has no always-on display.
+- Front camera: a phone with its camera in the screen says where in its tail,
+  `denial/front-camera.json`, copied to `/etc/denial` at boot as well: the
+  panel's size and the middle of the camera, in pixels from the top left of the
+  upright phone, and `"under_display": true` where the camera is behind the
+  pixels. Denial's island sits around it. Take the numbers from the phone (the
+  island's Position in Settings, counted from the line of the clock, 25 px
+  times the scale) or from Android's `config_mainBuiltInDisplayCutout`. A
+  camera in the frame needs no file.
 - Denial may turn Wi-Fi power save off while a screen is lit
-  (`power_save_allowed`, the seat group's).
+  (`power_save_allowed`, the video group's).
 - The msm driver keeps GPU buffers out of swap; a hung kernel reboots after
   10 s; core dumps are logged, not stored; wheel uses sudo; the phone's user
   is in the `dmail` group, and in `gatekeeper`, which reaches a hardware PIN
