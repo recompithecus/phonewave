@@ -1,0 +1,95 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.denialwm.Speech1: Denial's speech contract (docs/protocol/speech-v1.md
+  in denialwm/denial). Bus name org.denialwm.Speech, object
+  /org/denialwm/Speech, session bus. Any user-session service owning the
+  name is a provider; speechd is Phonewave's default one. The contract
+  document is the reference; this file is speechd's introspection of it.
+-->
+<node>
+  <interface name="org.denialwm.Speech1">
+    <!-- options: mode (s: automatic | manual | one-sentence), language (s,
+         BCP 47), model (s), partials (b), silence_timeout_ms (u),
+         punctuation (b); speechd also reads partial_interval_ms (u).
+         Unknown keys are ignored. -->
+    <method name="Start">
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="session" type="u" direction="out"/>
+    </method>
+    <method name="Stop"/>
+    <method name="Cancel"/>
+    <!-- Optional; speechd answers NotSupported. -->
+    <method name="TranscribeFile">
+      <arg name="path" type="s" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="session" type="u" direction="out"/>
+    </method>
+    <!-- Keys: language (s), model (s). -->
+    <method name="Configure">
+      <arg name="settings" type="a{sv}" direction="in"/>
+    </method>
+    <!-- Optional; speechd answers NotSupported. -->
+    <method name="DownloadModel">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <method name="RemoveModel">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+
+    <!-- idle, starting, listening, finishing, transcribing -->
+    <property name="State" type="s" access="read"/>
+    <property name="Session" type="u" access="read"/>
+    <property name="ActiveEngine" type="s" access="read"/>
+    <property name="Capabilities" type="as" access="read"/>
+    <property name="Languages" type="as" access="read"/>
+    <property name="DefaultLanguage" type="s" access="read"/>
+    <!-- id (s), name (s), languages (as), state (s: ready | available |
+         downloading | failed), size (t), progress (d), on_device (b) -->
+    <property name="Models" type="aa{sv}" access="read"/>
+    <property name="DefaultModel" type="s" access="read"/>
+    <property name="ProviderName" type="s" access="read"/>
+
+    <!-- details: engine (s), model (s), language (s), start (d), end (d) -->
+    <signal name="Partial">
+      <arg name="session" type="u"/>
+      <arg name="phrase" type="u"/>
+      <arg name="text" type="s"/>
+      <arg name="details" type="a{sv}"/>
+    </signal>
+    <signal name="Final">
+      <arg name="session" type="u"/>
+      <arg name="phrase" type="u"/>
+      <arg name="text" type="s"/>
+      <arg name="details" type="a{sv}"/>
+    </signal>
+    <signal name="Level">
+      <arg name="session" type="u"/>
+      <arg name="level" type="d"/>
+    </signal>
+    <signal name="Progress">
+      <arg name="session" type="u"/>
+      <arg name="fraction" type="d"/>
+    </signal>
+    <!-- codes: mic-unavailable, no-model, no-language, engine-unreachable,
+         engine-timeout, engine-auth, engine-rate-limited,
+         engine-server-error, engine-failed -->
+    <signal name="EngineChanged">
+      <arg name="session" type="u"/>
+      <arg name="from" type="s"/>
+      <arg name="to" type="s"/>
+      <arg name="code" type="s"/>
+      <arg name="message" type="s"/>
+    </signal>
+    <signal name="Error">
+      <arg name="session" type="u"/>
+      <arg name="code" type="s"/>
+      <arg name="message" type="s"/>
+    </signal>
+    <!-- stopped, cancelled, silence, complete, error -->
+    <signal name="Stopped">
+      <arg name="session" type="u"/>
+      <arg name="reason" type="s"/>
+    </signal>
+  </interface>
+</node>
