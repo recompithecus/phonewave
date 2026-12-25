@@ -3,6 +3,7 @@
 //! are read from the store directly.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -42,6 +43,8 @@ pub enum Command {
     SetData(bool, Reply),
     /// End the data session and start a new one.
     Reconnect(Reply),
+    /// What the modem itself counted on the data session.
+    DataCounts(Sender<Result<Counts, Error>>),
     /// Radio off (airplane mode) or on.
     SetRadioPower(bool, Reply),
     /// Radio off and on.
@@ -69,6 +72,9 @@ pub enum Command {
     /// locked: MMS notices among it are due.
     Unlocked,
 }
+
+/// Packets by family and fate, such as `ipv4-sent`.
+pub type Counts = BTreeMap<String, u64>;
 
 /// Sends a command to the core and waits for its answer. zbus keeps the
 /// interface locked until then: see `Bus`.
@@ -359,6 +365,11 @@ impl Data {
     /// network refused packet service. Mobile data must be on.
     async fn reconnect(&self) -> Result<(), Error> {
         ask(&self.commands, Command::Reconnect).await
+    }
+
+    /// What the modem counted since the session started. It only reads.
+    async fn counts(&self) -> Result<Counts, Error> {
+        ask(&self.commands, Command::DataCounts).await
     }
 }
 

@@ -141,7 +141,8 @@ One internet session on mux 1. The proven sequence:
 1. DPM open port: embedded endpoint 1, rx 2, tx 24 (device config).
 2. WDA data format: raw IP, QMAPv5 both ways, 16 datagrams of 8192 bytes
    (device config). An IPA older than v4.5 has no QMAPv5: `qmap = "v4"`
-   asks for QMAPv4 instead (QMAP with MAPv4 checksums).
+   asks for QMAPv4 instead (QMAP with MAPv4 checksums). The modem may take other
+   values, and the journal says which.
 3. rmnet: `cell0` on `rmnet_ipa0`, mux 1, deaggregation and MAPv5
    checksums on (MAPv4 with `qmap = "v4"`).
 4. WDS: bind the mux port, IPv4, start network with the APN, read the current
@@ -823,6 +824,7 @@ Changes go out as PropertiesChanged.
 | | `LastFailure` | `(sx)`: why the last session ended or failed to start, and when |
 | | `SetEnabled(b enabled)` | |
 | | `Reconnect()` | new session at once; mobile data must be on |
+| | `Counts()` | `a{st}`: packets the modem itself counted since the session started, such as `ipv4-sent`, `ipv4-receive-dropped`. Beside the link's own counters they tell whether packets get lost in the air or on the way to the modem. QMI only |
 | `org.dmail.Messages1` | `DeliveryReports` | `b`, default false |
 | | `SetDeliveryReports(b enabled)` | saved, for messages sent from then on |
 | | `ListConversations()` | `a(ssxbu)`: peer, last text, time, last outgoing, unread; archived left out |

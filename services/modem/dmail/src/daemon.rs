@@ -17,7 +17,7 @@ use async_io::Timer;
 use async_signal::Signals;
 use futures_lite::{StreamExt, future};
 
-use crate::bus::{self, Bus, Command, Error, LocationProps, ModemProps, Reply, now};
+use crate::bus::{self, Bus, Command, Counts, Error, LocationProps, ModemProps, Reply, now};
 use crate::config::{self, Device, Qmap, Settings};
 use crate::ims::{self, Registration};
 use crate::mms::queue::Change;
@@ -269,6 +269,9 @@ impl Daemon<'_> {
                     return true;
                 }
                 Command::Reconnect(reply) | Command::RestartRadio(reply) => {
+                    let _ = reply.try_send(Err(Error::NotReady("the modem failed".into())));
+                }
+                Command::DataCounts(reply) => {
                     let _ = reply.try_send(Err(Error::NotReady("the modem failed".into())));
                 }
                 Command::SetSimSlot(slot, reply) => {
@@ -1717,7 +1720,7 @@ impl Life {
         data::open_port(&self.m.dpm, self.endpoint, cfg.dpm.rx, cfg.dpm.tx)
             .await
             .map_err(qmi_error("data port"))?;
-        data::set_format(
+        let other = data::set_format(
             &self.m.wda,
             self.endpoint,
             self.qmap,
@@ -1726,11 +1729,37 @@ impl Life {
         )
         .await
         .map_err(qmi_error("data format"))?;
+        if !other.is_empty() {
+            log(format!("data format: the modem took {}", other.join(", ")));
+        }
         self.netlink
             .set_up(&cfg.ipa_netdev, None)
             .map_err(|e| format!("{}: {e}", cfg.ipa_netdev))?;
         self.port_ready = true;
         Ok(())
+    }
+
+    /// What the modem counted on each family's session.
+    async fn counts(&self) -> Result<Counts, Error> {
+        let families = [
+            ("ipv4", &self.m.wds, self.session),
+            ("ipv6", &self.m.wds6, self.session6),
+        ];
+        let mut all = Counts::new();
+        for (family, wds, _) in families.into_iter().filter(|(_, _, on)| on.is_some()) {
+            let counts = data::counts(wds)
+                .await
+                .map_err(|e| Error::Failed(format!("the modem's counters: {e}")))?;
+            all.extend(
+                counts
+                    .into_iter()
+                    .map(|(k, n)| (format!("{family}-{k}"), n)),
+            );
+        }
+        match all.is_empty() {
+            true => Err(Error::NotReady("no data session, or no counters".into())),
+            false => Ok(all),
+        }
     }
 
     /// Tells resolved whether every lookup goes to the carrier's DNS: only
@@ -1873,6 +1902,9 @@ impl Life {
                 self.refused = false;
                 self.retry = FIRST_RETRY;
                 self.connect(d).await;
+            }
+            Command::DataCounts(reply) => {
+                let _ = reply.try_send(self.counts().await);
             }
             Command::SetRadioPower(powered, reply) => {
                 let done = self.set_radio_power(d, props, powered).await;
