@@ -60,10 +60,11 @@ fn judge(error: &Error, cause: Option<(u16, u8)>) -> fn(String) -> Failure {
 
 /// Sends the parts in order with `one`, whose second argument is "over IMS".
 /// `ims`: the phone is registered there. The network's own road comes first. When
-/// the modem says to the first part that it is not ready, nothing left, so the whole
-/// text goes over IMS. When that is not ready either, as without reception, still
-/// nothing left.
-/// Returns whether IMS carried it.
+/// the modem says that it is not ready, the part did not leave, so it goes over IMS,
+/// and those after it too. The network can lose its road between two parts, and the
+/// other phone joins them by their numbers, whichever way they came. When IMS is not
+/// ready either, as without reception, still nothing of that part left.
+/// Returns whether IMS carried it, or the end of it.
 pub async fn parts(
     parts: &[Vec<u8>],
     ims: bool,
@@ -72,7 +73,7 @@ pub async fn parts(
     let mut over_ims = false;
     for (n, part) in parts.iter().enumerate() {
         let mut answer = one(part, over_ims).await;
-        if n == 0 && ims && not_ready(&answer) {
+        if ims && !over_ims && not_ready(&answer) {
             over_ims = true;
             answer = one(part, over_ims).await;
         }
@@ -134,9 +135,27 @@ mod tests {
         let (went, asked) = sent(1, true, vec![yes()]);
         assert_eq!((went, asked), (Ok(false), vec![(0, false)]));
         assert_eq!(sent(1, true, vec![no(0x34), yes()]).0, Ok(true));
-        // Not once a part is out.
-        let (went, asked) = sent(2, true, vec![yes(), no(0x35)]);
+    }
+
+    #[test]
+    fn a_later_part_takes_the_second_road_too() {
+        // The network loses its road after the first part. Each part goes once, and
+        // only the one that did not leave is asked for again.
+        let (went, asked) = sent(3, true, vec![yes(), no(0x35), yes(), yes()]);
+        assert_eq!(went, Ok(true));
+        assert_eq!(asked, [(0, false), (1, false), (1, true), (2, true)]);
+        // The person has the first part, so it is not "unsent" when both say no.
+        let (went, asked) = sent(2, true, vec![yes(), no(0x35), no(0x34)]);
+        assert_eq!((went, asked.len()), (Err("failed"), 3));
+        // Without IMS there is no other road.
+        let (went, asked) = sent(2, false, vec![yes(), no(0x35)]);
         assert_eq!((went, asked.len()), (Err("failed"), 2));
+        // After an unclear answer the part may be out.
+        let (went, asked) = sent(2, true, vec![yes(), no(0x38)]);
+        assert_eq!((went, asked.len()), (Err("failed"), 2));
+        // Over IMS there is no way back.
+        let (went, asked) = sent(2, true, vec![no(0x35), yes(), no(0x35)]);
+        assert_eq!((went, asked.len()), (Err("failed"), 3));
     }
 
     #[test]
