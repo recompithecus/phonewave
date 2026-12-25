@@ -92,6 +92,10 @@ async fn apply(conn: &Connection, out: Out) -> zbus::Result<()> {
             let e = SignalEmitter::new(conn, PATH)?;
             Voice::call_logged(&e, id).await?;
         }
+        Out::ContactsChanged => {
+            let e = SignalEmitter::new(conn, PATH)?;
+            Contacts::changed(&e).await?;
+        }
         Out::Location(p) => {
             let iface = server.interface::<_, Location>(PATH).await?;
             let mut l = iface.get_mut().await;
