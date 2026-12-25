@@ -1353,6 +1353,9 @@ impl Life {
                 self.data.retry_at = None;
                 self.check_data(d).await?;
             }
+            Command::DataCounts(reply) => {
+                let _ = reply.try_send(Err(Error::Failed("this modem has no counters".into())));
+            }
             Command::Reconnect(reply) => {
                 if !d.settings.data_enabled {
                     let _ = reply.try_send(Err(Error::NotReady("mobile data is off".into())));

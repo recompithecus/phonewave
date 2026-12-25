@@ -1,6 +1,7 @@
 //! Mobile data on the modem side: the data port and its framing (DPM, WDA),
 //! the session (WDS) and the settings it hands out.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ const WDA_SET_DATA_FORMAT: u16 = 0x20;
 const WDS_START_NETWORK: u16 = 0x20;
 const WDS_STOP_NETWORK: u16 = 0x21;
 pub const WDS_PACKET_SERVICE_STATUS: u16 = 0x22;
+const WDS_GET_PACKET_STATISTICS: u16 = 0x24;
 const WDS_GET_CURRENT_SETTINGS: u16 = 0x2d;
 const WDS_SET_IP_FAMILY: u16 = 0x4d;
 const WDS_BIND_MUX_DATA_PORT: u16 = 0xa2;
@@ -59,14 +61,15 @@ pub async fn open_port(dpm: &Client, endpoint: Endpoint, rx: u32, tx: u32) -> Re
     dpm.call(msg, TIMEOUT).await.map(drop)
 }
 
-/// Raw IP in QMAPv4 or QMAPv5 both ways, as the kernel's rmnet is set to.
+/// Raw IP in QMAPv4 or QMAPv5 both ways, as the kernel's rmnet is set to. Returns what
+/// the modem took instead of what was asked, as far as it says so: it may choose.
 pub async fn set_format(
     wda: &Client,
     endpoint: Endpoint,
     qmap: Qmap,
     dl_datagrams: u32,
     dl_size: u32,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     let aggregation = match qmap {
         Qmap::V4 => AGGREGATION_QMAP_V4,
         Qmap::V5 => AGGREGATION_QMAP_V5,
@@ -78,7 +81,60 @@ pub async fn set_format(
         .with(0x15, dl_datagrams.to_le_bytes())
         .with(0x16, dl_size.to_le_bytes())
         .with(0x17, endpoint.bytes());
-    wda.call(msg, TIMEOUT).await.map(drop)
+    let reply = wda.call(msg, TIMEOUT).await?;
+    Ok(other_format(&reply, aggregation, dl_datagrams, dl_size))
+}
+
+/// Each value of the modem's answer that is not the one asked for.
+fn other_format(reply: &Message, aggregation: u32, dl_datagrams: u32, dl_size: u32) -> Vec<String> {
+    [
+        (0x11, "link layer", LINK_LAYER_RAW_IP),
+        (0x12, "protocol up", aggregation),
+        (0x13, "protocol down", aggregation),
+        (0x15, "packets in a bundle down", dl_datagrams),
+        (0x16, "size of a bundle down", dl_size),
+    ]
+    .into_iter()
+    .filter_map(|(t, what, asked)| {
+        let took = word(reply, t)?;
+        (took != asked).then(|| format!("{what} {took}, not {asked}"))
+    })
+    .collect()
+}
+
+fn word(msg: &Message, t: u8) -> Option<u32> {
+    match msg.tlv(t) {
+        Some(&[a, b, c, d]) => Some(u32::from_le_bytes([a, b, c, d])),
+        _ => None,
+    }
+}
+
+/// What the modem itself counted on this client's session: packets that it took from
+/// here and gave to here, and those it lost. Beside the link's own counters they tell
+/// whether packets get lost in the air or on the way to the modem. Only the client
+/// that started the session gets an answer.
+pub async fn counts(wds: &Client) -> Result<BTreeMap<&'static str, u64>, Error> {
+    let every = 0x3ffu32;
+    let msg = Message::request(WDS_GET_PACKET_STATISTICS).with(0x01, every.to_le_bytes());
+    Ok(parse_counts(&wds.call(msg, TIMEOUT).await?))
+}
+
+fn parse_counts(msg: &Message) -> BTreeMap<&'static str, u64> {
+    /// The modem does not count this one.
+    const UNKNOWN: u32 = u32::MAX;
+    [
+        (0x10, "sent"),
+        (0x11, "received"),
+        (0x12, "send-errors"),
+        (0x13, "receive-errors"),
+        (0x14, "send-overflows"),
+        (0x15, "receive-overflows"),
+        (0x1d, "send-dropped"),
+        (0x1e, "receive-dropped"),
+    ]
+    .into_iter()
+    .filter_map(|(t, name)| Some((name, word(msg, t).filter(|&n| n != UNKNOWN)?.into())))
+    .collect()
 }
 
 /// Ties this WDS client's session to `mux_id` on `endpoint`.
@@ -368,6 +424,31 @@ pub fn parse_status(msg: &Message) -> Option<(Status, EndReason)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_the_modem_took_instead() {
+        let took = |t, n: u32| Message::request(WDA_SET_DATA_FORMAT).with(t, n.to_le_bytes());
+        let other = |msg: &Message| other_format(msg, AGGREGATION_QMAP_V5, 16, 8192);
+        assert_eq!(other(&took(0x16, 8192)), [""; 0]);
+        assert_eq!(
+            other(&took(0x16, 63)),
+            ["size of a bundle down 63, not 8192"]
+        );
+        // A modem that says nothing took what was asked.
+        let silent = Message::request(WDA_SET_DATA_FORMAT);
+        assert_eq!(other(&silent), [""; 0]);
+    }
+
+    #[test]
+    fn reads_what_the_modem_counted() {
+        let msg = Message::request(WDS_GET_PACKET_STATISTICS)
+            .with(0x10, 165_487u32.to_le_bytes())
+            .with(0x1d, 0u32.to_le_bytes())
+            .with(0x12, u32::MAX.to_le_bytes())
+            .with(0x19, 9u64.to_le_bytes());
+        let counts: Vec<_> = parse_counts(&msg).into_iter().collect();
+        assert_eq!(counts, [("send-dropped", 0), ("sent", 165_487)]);
+    }
 
     #[test]
     fn parses_settings() {
