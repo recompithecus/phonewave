@@ -355,8 +355,8 @@ call of its own. `mms/queue.rs` has the order of the work, without a modem:
   claims to be a picture and is none is kept as `application/octet-stream`.
 
 Sending one is `mms/send.rs`: an m-send.req to the same MMSC, over the same
-session, tried once. `refused` is only said when it surely reached nobody: no
-connection, or the MMSC said no. When the line breaks later, or a gateway answers
+session, tried once. Without a connection to the MMSC nothing left, and the state is
+`unsent`. `refused` is only said when the MMSC said no. When the line breaks later, or a gateway answers
 5xx, nobody knows, and the state is `failed`. Without mobile data `SendMms` keeps
 nothing and answers NotReady. Not on a SIT modem yet.
 
@@ -833,7 +833,7 @@ Changes go out as PropertiesChanged.
 | | `Delete(t id)` | its MMS files go too |
 | | `ListParts(t id)` | `a(sst)`: an MMS's attachments, in order: content type, file name, size; empty for SMS |
 | | `ListConversationParts(s peer)` | `a(tusst)`: every attachment in the conversation: message id, index, content type, file name, size |
-| | `SendMms(s peer, s text, a(ssh) files)` | `t`: the message's id. For each file its content type, name and a descriptor of a regular file; 1,000,000 octets together. `MessageChanged` follows with `sent`, `refused` or `failed` |
+| | `SendMms(s peer, s text, a(ssh) files)` | `t`: the message's id. For each file its content type, name and a descriptor of a regular file; 1,000,000 octets together. `MessageChanged` follows with `sent`, `unsent`, `refused` or `failed` |
 | | `ListMmsNotices()` | `a(sssxxttu)`: transaction id, peer, state (`waiting`, `fetched`, `given-up`), when it came, until when the network keeps the message, size, id of the fetched message (0 before), how many people share it (0 before; more than 2 is a group, and an answer to the peer reaches none of the others); oldest first |
 | | `DismissMmsNotice(s transaction_id)` | out of the list; one that waits is not fetched |
 | | `OpenPart(t id, u index)` | `h`: the attachment, read-only (the files are root's alone) |
