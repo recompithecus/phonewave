@@ -86,12 +86,7 @@ pub async fn set_format(
 }
 
 /// Each value of the modem's answer that is not the one asked for.
-fn other_format(
-    reply: &Message,
-    aggregation: u32,
-    dl_datagrams: u32,
-    dl_size: u32,
-) -> Vec<String> {
+fn other_format(reply: &Message, aggregation: u32, dl_datagrams: u32, dl_size: u32) -> Vec<String> {
     [
         (0x11, "link layer", LINK_LAYER_RAW_IP),
         (0x12, "protocol up", aggregation),
