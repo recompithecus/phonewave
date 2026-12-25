@@ -15,9 +15,10 @@ use std::sync::Mutex;
 use crate::bus::{Bus, now};
 use crate::config;
 use crate::daemon::{log, port_data};
+use crate::mms::queue::{self, Change};
 use crate::sms::inbox::{self, Event};
 use crate::sms::pdu::{self, Tpdu};
-use crate::sms::store::Store;
+use crate::sms::store::{MmsNotice, Store};
 
 /// Present while the phone waits for the PIN after a start.
 pub const LOCKED: &str = "/run/phonewave-encryption/locked";
@@ -34,6 +35,7 @@ pub enum News {
     Received(u64, String),
     Changed(u64, String),
     CallLogged(u64),
+    Notice(Change),
 }
 
 /// Opens the message store in `state_dir`: moves an older dmail's files into
@@ -119,7 +121,9 @@ fn merge(store: &mut Store, event: &Event, news: &mut Vec<News>) -> rusqlite::Re
                     news.push(News::Received(id, peer));
                 }
             }
-            Ok(Tpdu::PortData(p)) => port_data(store, tpdu, &p, *arrived),
+            Ok(Tpdu::PortData(p)) => {
+                news.extend(port_data(store, tpdu, &p, *arrived).map(News::Notice));
+            }
             Ok(Tpdu::StatusReport(r)) => {
                 if let Some(outcome) = r.outcome()
                     && let Some((id, state)) = store.report(&r.recipient, r.reference, outcome)?
@@ -137,7 +141,15 @@ fn merge(store: &mut Store, event: &Event, news: &mut Vec<News>) -> rusqlite::Re
             arrived,
             expires,
         } => {
-            store.mms_notice(transaction_id, location, sender, *size, *arrived, *expires)?;
+            let notice = MmsNotice {
+                transaction_id: transaction_id.clone(),
+                location: location.clone(),
+                sender: sender.clone(),
+                attempts: 0,
+                arrived: *arrived,
+            };
+            let change = queue::take_in(store, &notice, *size, *expires);
+            news.extend(change.map(News::Notice));
         }
         Event::Report {
             recipient,
@@ -191,6 +203,7 @@ pub fn unlock(shared: &Mutex<Store>, state_dir: &Path, bus: &Bus) -> bool {
             News::Received(id, peer) => bus.message_received(id, &peer),
             News::Changed(id, state) => bus.message_changed(id, &state),
             News::CallLogged(id) => bus.call_logged(id),
+            News::Notice(change) => bus.mms_notices_changed([change]),
         }
     }
     true
@@ -290,6 +303,37 @@ mod tests {
             0,
             "merged files go"
         );
+    }
+
+    #[test]
+    fn a_picture_announced_while_locked_is_told_and_fetched_after_the_pin() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        drop(open(state, &[]).unwrap());
+        let mut locked = Store::locked(Inbox::new(state)).unwrap();
+        let notice = MmsNotice {
+            transaction_id: "T1".into(),
+            location: "http://m/1".into(),
+            sender: "+15550001111".into(),
+            attempts: 0,
+            arrived: 500,
+        };
+        // Whose it is stays sealed, so nobody hears of it, and nothing is asked
+        // for: not even when the network sends it twice.
+        for _ in 0..2 {
+            assert_eq!(queue::take_in(&mut locked, &notice, None, 9_000), None);
+        }
+        assert_eq!(queue::work(&locked, 600).unwrap(), None);
+        assert_eq!(queue::wake(&locked, true).unwrap(), None);
+        assert!(locked.notices(600).unwrap().is_empty());
+
+        let (store, news) = open(state, locked.held()).unwrap();
+        let waits = ("T1".into(), "+15550001111".into(), "waiting");
+        assert_eq!(news, [News::Notice(waits)]);
+        let work = queue::work(&store, 600).unwrap();
+        assert_eq!(work, Some(queue::Work::Fetch(notice)));
+        // It is told once: the sealed files are gone.
+        assert!(open(state, &[]).unwrap().1.is_empty());
     }
 
     #[test]

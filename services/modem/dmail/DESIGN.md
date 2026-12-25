@@ -311,12 +311,36 @@ start that opens the store. Sending refuses until the PIN and nothing
 fetches MMS. Once the PIN opened the key, phonewave-encryption reloads dmail
 (SIGHUP): dmail opens the store, takes the sealed files in, in the order
 they came and as they would have gone then (the block list applies here),
-sends `MessageReceived`, `MessageChanged` and `CallLogged` for them, and on a
-SIT modem fetches the MMS notices among them. A start with the phone
+sends `MessageReceived`, `MessageChanged`, `CallLogged` and `MmsNoticeChanged`
+for them, and fetches the MMS notices among them. A start with the phone
 unlocked takes in what a locked start that never saw the PIN left. A dmail
 from before kept the store in `/var/lib/dmail/` itself: the first start that
 opens the store moves it into `store/`, the MMS parts' paths with it.
 Settings stay beside the store, readable while locked.
+
+MMS: the network announces a message with a notice, a WAP push. The notice
+waits in `mms_notices` until its message is fetched. On a QMI modem the fetch
+goes over the internet session, for a carrier whose MMSC the provider database
+names for that same access point (`daemon/mms.rs`); a SIT modem brings up a
+call of its own. `mms/queue.rs` has the order of the work, without a modem:
+
+- The message is stored first. Then the MMSC gets its answer
+  (m-notifyresp-ind), after which it may delete its copy. An answer that does
+  not arrive is owed in `mms_answers` and tried six times. The same notice
+  again means that the network did not hear it, and asks for a new answer.
+- Without mobile data a notice waits, and no try is used up. When the network
+  or the server fails, the next try comes after 30 s, then twice as long, up to
+  an hour, until the message expires, a week at most. After three refusals (an
+  HTTP status that is no success and no 5xx, or a message nobody can read) the
+  notice is given up.
+- Anybody can send an SMS that looks like a notice. So the message must lie
+  under the MMSC's own domain, or the notice is given up unasked. An answer ends
+  after 5 minutes or 8 MB. A picture is what its first octets say; one that
+  claims to be a picture and is none is kept as `application/octet-stream`.
+
+`mms_fates` and `mms_answers` are made beside the counted schema steps, not as
+one of them: they are this fork's, and upstream's next step needs its number.
+An older dmail ignores them.
 
 Conversations: one per peer. Phone numbers match on their last 9 digits, as
 on Android (whole numbers when shorter than 7 digits): the network sends
@@ -795,6 +819,8 @@ Changes go out as PropertiesChanged.
 | | `Delete(t id)` | its MMS files go too |
 | | `ListParts(t id)` | `a(sst)`: an MMS's attachments, in order: content type, file name, size; empty for SMS |
 | | `ListConversationParts(s peer)` | `a(tusst)`: every attachment in the conversation: message id, index, content type, file name, size |
+| | `ListMmsNotices()` | `a(sssxxttu)`: transaction id, peer, state (`waiting`, `fetched`, `given-up`), when it came, until when the network keeps the message, size, id of the fetched message (0 before), how many people share it (0 before; more than 2 is a group, and an answer to the peer reaches none of the others); oldest first |
+| | `DismissMmsNotice(s transaction_id)` | out of the list; one that waits is not fetched |
 | | `OpenPart(t id, u index)` | `h`: the attachment, read-only (the files are root's alone) |
 | | `DeleteConversation(s peer)` | then `ConversationDeleted` |
 | | `SetArchived(s peer, b archived)` | then `ConversationArchived` |
@@ -804,6 +830,7 @@ Changes go out as PropertiesChanged.
 | | `ListBlockedMessages(x before, u limit)` | `a(tssx)`: id, sender, text, time |
 | | signal `MessageReceived(t id, s peer)` | |
 | | signal `MessageChanged(t id, s state)` | |
+| | signal `MmsNoticeChanged(s transaction_id, s peer, s state)` | a notice came, was fetched or was given up |
 | | signal `ConversationRead(s peer)` | |
 | | signal `ConversationDeleted(s peer)` | |
 | | signal `ConversationArchived(s peer, b archived)` | |

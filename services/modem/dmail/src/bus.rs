@@ -17,7 +17,7 @@ use zbus::{Connection, interface};
 use crate::config::{self, SIM_SLOTS, Settings};
 use crate::geoclue;
 use crate::sms::pdu;
-use crate::sms::store::{Blocked, Conversation, Entry, Found, LoggedCall, Store};
+use crate::sms::store::{Blocked, Conversation, Entry, Found, LoggedCall, NoticeRow, Store};
 
 pub const NAME: &str = "org.dmail";
 pub const PATH: &str = "/org/dmail";
@@ -496,6 +496,29 @@ impl Messages {
             .map_err(store_error)
     }
 
+    /// The MMS notices: transaction id, peer, state (`waiting`, `fetched` or
+    /// `given-up`), when it came, until when the network keeps the message,
+    /// size, the id of the fetched message (0 before), and how many people share
+    /// it (0 before, more than 2 for a group, whose others no answer to `peer`
+    /// reaches); oldest first.
+    /// MmsNoticeChanged tells of each new state.
+    fn list_mms_notices(&self) -> Result<Vec<NoticeRow>, Error> {
+        self.store
+            .lock()
+            .unwrap()
+            .notices(now())
+            .map_err(store_error)
+    }
+
+    /// Takes a notice out of the list. One that still waits is not fetched.
+    fn dismiss_mms_notice(&self, transaction_id: String) -> Result<(), Error> {
+        let store = self.store.lock().unwrap();
+        match store.mms_dismiss(&transaction_id).map_err(store_error)? {
+            true => Ok(()),
+            false => Err(Error::InvalidArgs("no such notice".into())),
+        }
+    }
+
     /// The attachment at `index` in ListParts, opened read-only.
     fn open_part(&self, id: u64, index: u32) -> Result<zbus::zvariant::OwnedFd, Error> {
         use std::os::unix::fs::OpenOptionsExt;
@@ -624,6 +647,14 @@ impl Messages {
     pub async fn message_changed(
         emitter: &SignalEmitter<'_>,
         id: u64,
+        state: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn mms_notice_changed(
+        emitter: &SignalEmitter<'_>,
+        transaction_id: &str,
+        peer: &str,
         state: &str,
     ) -> zbus::Result<()>;
 
@@ -998,6 +1029,7 @@ enum Out {
     DeliveryReports(bool),
     MessageReceived(u64, String),
     MessageChanged(u64, String),
+    MmsNoticeChanged(String, String, &'static str),
     CallEnded(Call),
     CallLogged(u64),
     Location(LocationProps),
@@ -1142,6 +1174,15 @@ impl Bus {
 
     pub fn message_changed(&self, id: u64, state: &str) {
         self.send(Out::MessageChanged(id, state.into()));
+    }
+
+    pub fn mms_notices_changed(
+        &self,
+        changes: impl IntoIterator<Item = crate::mms::queue::Change>,
+    ) {
+        for (transaction_id, peer, state) in changes {
+            self.send(Out::MmsNoticeChanged(transaction_id, peer, state));
+        }
     }
 
     /// Sets Voice1.Calls, announcing a change.
@@ -1331,6 +1372,10 @@ async fn apply(conn: &Connection, out: Out) -> zbus::Result<()> {
         Out::MessageChanged(id, state) => {
             let e = SignalEmitter::new(conn, PATH)?;
             Messages::message_changed(&e, id, &state).await?;
+        }
+        Out::MmsNoticeChanged(id, peer, state) => {
+            let e = SignalEmitter::new(conn, PATH)?;
+            Messages::mms_notice_changed(&e, &id, &peer, state).await?;
         }
         Out::CallEnded(c) => {
             let e = SignalEmitter::new(conn, PATH)?;
