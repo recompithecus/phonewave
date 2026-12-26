@@ -27,6 +27,11 @@ fn interrupted(n: usize) {
         .status()
         .unwrap();
     assert_eq!(status.signal(), Some(libc::SIGKILL));
+    if n == 6 {
+        assert!(root.join("store/inbox.key").exists());
+        assert!(!root.join("inbox.pub").exists());
+        fs::create_dir(root.join("mms")).unwrap();
+    }
     verify(root);
     assert!(root.join("store/inbox.key").exists());
 }
@@ -45,6 +50,7 @@ killed!(rename_2, 2);
 killed!(rename_3, 3);
 killed!(rename_4, 4);
 killed!(rename_5, 5);
+killed!(after_inbox_key, 6);
 
 #[test]
 #[ignore = "requires mapped uid 1000"]

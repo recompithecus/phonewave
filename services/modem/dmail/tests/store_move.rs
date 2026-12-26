@@ -155,3 +155,6 @@ fn never_replace_a_second_wal() {
     assert!(root.join("messages.db-wal").exists());
     assert!(root.join(PHOTO).exists());
 }
+
+#[path = "store_move/leftovers.rs"]
+mod leftovers;

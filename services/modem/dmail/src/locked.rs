@@ -120,8 +120,23 @@ fn move_old(state: &Path, dir: &Path) -> io::Result<()> {
     if !moving && files.is_empty() {
         return Ok(());
     }
+    // Even without encryption, open creates the key only after the database
+    // and its MMS paths are ready. A rollback moves the database back but
+    // leaves the key, so the key alone does not prove a completed move.
+    if installed && dir.join(inbox::SECRET).try_exists()? {
+        log(format!(
+            "message store already opened; leaving {files:?} in {}; nothing deleted",
+            state.display()
+        ));
+        return Ok(());
+    }
     if !moving && !installed {
-        return Err(io::Error::other("store files without a database"));
+        // No database owns these files. Never attach them to a fresh one.
+        log(format!(
+            "no message database; leaving {files:?} in {}; nothing deleted",
+            state.display()
+        ));
+        return Ok(());
     }
     if moving {
         files.push(DATABASE.into());
