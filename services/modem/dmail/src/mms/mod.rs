@@ -4,6 +4,7 @@
 pub mod fetch;
 pub mod http;
 pub mod pdu;
+pub mod queue;
 pub mod wsp;
 
 /// The WDP port of WAP push (WAP-259).
