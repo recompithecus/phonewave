@@ -130,3 +130,28 @@ fn two_databases_stay_separate() {
 
 #[path = "store_move/faults.rs"]
 mod faults;
+
+#[test]
+fn finish_a_database_first_move_before_opening_sqlite() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    seed_wal(root);
+    fs::create_dir(root.join("store")).unwrap();
+    fs::rename(root.join("messages.db"), root.join("store/messages.db")).unwrap();
+    verify(root);
+}
+
+#[test]
+fn never_replace_a_second_wal() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    seed_wal(root);
+    fs::create_dir(root.join("store")).unwrap();
+    let other = root.join("store/messages.db-wal");
+    fs::write(&other, b"other").unwrap();
+    let error = locked::open(root, &[]).err().unwrap();
+    assert!(error.contains("nothing deleted"));
+    assert_eq!(fs::read(other).unwrap(), b"other");
+    assert!(root.join("messages.db-wal").exists());
+    assert!(root.join(PHOTO).exists());
+}
