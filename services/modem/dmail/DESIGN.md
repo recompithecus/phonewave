@@ -138,17 +138,66 @@ One internet session on mux 1. The proven sequence:
 2. WDA data format: raw IP, QMAPv5 both ways, 16 datagrams of 8192 bytes
    (device config). An IPA older than v4.5 has no QMAPv5: `qmap = "v4"`
    asks for QMAPv4 instead (QMAP with MAPv4 checksums).
-3. rmnet: `rmnet_data0` on `rmnet_ipa0`, mux 1, deaggregation and MAPv5
+3. rmnet: `cell0` on `rmnet_ipa0`, mux 1, deaggregation and MAPv5
    checksums on (MAPv4 with `qmap = "v4"`).
 4. WDS: bind the mux port, IPv4, start network with the APN, read the current
    settings.
-5. dmail sets address, MTU and routes on `rmnet_data0` over rtnetlink.
+5. dmail sets the MTU on `cell0`. NetworkManager sets the address, routes and
+   DNS from dmail's profile when it runs; else dmail sets them over rtnetlink
+   and resolved.
 
-**dmail owns `rmnet_data0`.** NetworkManager passes rmnet links only to its
-ModemManager plugin. Tested on aston (NetworkManager 1.56.1): it logged
+**The link's name keeps it from ModemManager's plugin.** NetworkManager types
+a raw-IP link named `rmnet*`, `rev_rmnet*` or `ccmni*` as WWAN and leaves it
+to its ModemManager plugin. Tested on aston (NetworkManager 1.56.1): it logged
 "Device factory NMWwanFactory ignores device rmnet_test0" and never created a
-device. NetworkManager will not touch the link, and will not take settings for
-it either.
+device. Any other name gets a Generic device, so the session link is `cell0`.
+`rmnet_ims0` keeps its name: NetworkManager leaves the IMS link alone.
+
+**NetworkManager sets the link up.** Apps learn that a link is metered from
+NetworkManager (GLib, the Flatpak portal, Qt), and it reports metered only for
+a default route in its own profile. So once the session is up, dmail writes an
+in-memory profile over D-Bus (`AddConnection2`, or `Update2`, with the
+in-memory flag: a plain update writes `/etc`) and activates it on `cell0`:
+
+| Key | Value |
+|---|---|
+| `connection.type`, `interface-name` | generic, `cell0` |
+| `connection.metered` | yes |
+| `connection.mdns`, `connection.llmnr` | no |
+| `ipv4.method`, `ipv6.method` | manual, the session's addresses; disabled for a refused family |
+| `ipv4.route-data`, `ipv6.route-data` | `0.0.0.0/0` and `::/0` on the link |
+| `ipv4.route-metric`, `ipv6.route-metric` | 10000 |
+| `ipv4.dns`, `ipv6.dns` | the carrier's servers |
+| `ipv4.dns-priority`, `ipv6.dns-priority` | 200 |
+| `ipv6.mtu` | the session's MTU |
+
+The profile has one fixed UUID and goes when the session ends. A generic
+profile has no MTU, so dmail keeps setting the link's. NetworkManager adds an
+IPv6 link-local address of its own. It must manage `cell*` links: each session
+makes a new link, and NetworkManager leaves a Generic device unmanaged by
+default. The image ships the drop-in
+(`/usr/lib/NetworkManager/conf.d/70-phone-cellular.conf`):
+
+```ini
+[device-cell]
+match-device=interface-name:cell*
+managed=1
+```
+
+Without NetworkManager on the bus, or when it does not take the link within
+5 s (no drop-in, an error), dmail sets the address and routes over rtnetlink
+and the DNS through resolved, as below, and logs why. Tested on asama
+(NetworkManager 1.58.1, T-Mobile US, 2026-12-21): `Data1.Reconnect`,
+`SetEnabled(true)` and a dmail restart each had the link up in under 0.4 s;
+the profile lives in `/run`, so a NetworkManager restart keeps it.
+QMI only for now: the SIT and AT data paths still set their links up
+themselves.
+A session that comes up while NetworkManager is not on the bus is set up by
+dmail. dmail follows NetworkManager's bus name (`NameOwnerChanged`): when it
+starts later, or restarts, dmail hands it the running session the same way,
+and activates the profile unless the device is already on it. Where it does
+not take the link, dmail sets the link up again itself. The unit also starts
+after NetworkManager, so at boot the first session goes to it directly.
 
 **Default route metric 10000.** NetworkManager gives Wi-Fi 600 by default
 (aston's profile sets 3015), so Wi-Fi wins. NetworkManager adds 20000 to the
@@ -156,19 +205,25 @@ default route of a device without internet (`NetworkManager.conf`,
 connectivity section), so behind a captive portal or on dead Wi-Fi, cellular
 wins. No extra routing tables.
 
-**DNS through systemd-resolved.** NetworkManager gives resolved the Wi-Fi DNS;
-dmail gives it the carrier DNS for `rmnet_data0` (`SetLinkDNS`). resolved sends
-lookups to every link marked as a default route, in parallel, and that would
-wake the modem for each lookup on Wi-Fi. So dmail marks `rmnet_data0` as a DNS
-default route (`SetLinkDefaultRoute`) only while its default route is the best
-one, following the routing table over rtnetlink. LLMNR and mDNS stay off on
-the link. Without resolved running, cellular has no DNS: NetworkManager's
-resolv.conf holds Wi-Fi's servers only.
+**DNS through systemd-resolved.** NetworkManager gives resolved the Wi-Fi DNS,
+and the carrier's from dmail's profile. resolved sends lookups to every link
+marked as a default route, in parallel, and that would wake the modem for each
+lookup on Wi-Fi. NetworkManager marks the DNS default by dns-priority, not by
+route metric: at 200, above Wi-Fi's 100, `cell0` gets lookups only while Wi-Fi
+is gone. Open: with Wi-Fi up but without internet, traffic moves to cellular
+but lookups may stay on Wi-Fi.
+
+Without NetworkManager, dmail gives resolved the carrier DNS for `cell0`
+(`SetLinkDNS`) and marks it a DNS default route (`SetLinkDefaultRoute`) only
+while its default route is the best one, following the routing table over
+rtnetlink. LLMNR and mDNS stay off on the link either way. Without resolved
+running, cellular has no DNS: NetworkManager's resolv.conf holds Wi-Fi's
+servers only.
 
 **Toggle.** `Data1.SetEnabled`, saved in `/var/lib/dmail/`. When on, the
 session is up whenever the modem is registered with packet service attached,
 Wi-Fi or not: failover is instant, and IMS will need the link later. When off:
-stop the network, remove the link and routes.
+stop the network, remove the profile, the link and routes.
 
 **Reconnect.** When the WDS packet service status reports a disconnect, remove
 the address and route, then retry after 2 s, 4 s, 8 s and so on, up to 60 s.
@@ -757,6 +812,7 @@ Changes go out as PropertiesChanged.
 | | `Interface` | `s` |
 | | `Apn` | `s`: in use or being tried |
 | | `Address` | `s`: `10.0.0.2/30`, while connected |
+| | `Address6` | `s`: `2607:fb91::2a/64`, while connected with IPv6; empty without |
 | | `Dns` | `as`: the carrier's servers, while connected |
 | | `Mtu` | `u`, while connected |
 | | `Since` | `x`: when the session came up, 0 unless connected |
