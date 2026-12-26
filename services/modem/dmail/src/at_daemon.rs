@@ -1867,6 +1867,9 @@ impl AtLife {
                     self.disconnect_data(d, "off").await;
                 }
             }
+            Command::DataCounts(reply) => {
+                let _ = reply.try_send(Err(Error::Failed("this modem has no counters".into())));
+            }
             Command::Reconnect(reply) => {
                 let _ = reply.try_send(Ok(()));
                 self.disconnect_data(d, "connecting").await;
