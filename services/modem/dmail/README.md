@@ -42,10 +42,12 @@ Decided on 2026-10-21.
   ModemManager code and uses whichever of the two is running.
 - IMS and VoLTE are built in. No OpenIMSd, no postmarketOS code.
 - Droidloom does no telephony.
-- NetworkManager stays for Wi-Fi. dmail owns the modem, every data session on
-  it, reconnect included, and the rmnet link: NetworkManager ignores rmnet
-  links without ModemManager (tested on aston).
-- Cellular DNS goes through systemd-resolved, set per link by dmail.
+- dmail owns the modem and every data session on it, reconnect included. It
+  names the session link `cell0` and hands its addresses, routes and DNS to
+  NetworkManager in an in-memory profile, metered, so apps know the phone is
+  on cellular. Without NetworkManager, dmail sets the link up itself.
+- Cellular DNS goes through systemd-resolved: from dmail's profile through
+  NetworkManager, else set per link by dmail.
 - New-SMS notifications come from a background service of the Phone app,
   as on Android. dmail never notifies.
 - Delivery reports are off by default; a setting turns them on.
