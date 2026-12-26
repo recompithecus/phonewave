@@ -105,6 +105,22 @@ pub fn mms_from_providers(
     mcc: u16,
     mnc: u16,
 ) -> Option<(String, String, Option<String>)> {
+    mms_where(xml, mcc, mnc, |_| true)
+}
+
+/// The MMSC of the access point `apn` on this network, and its proxy: what can
+/// be reached over a session on it.
+pub fn mmsc_of(xml: &str, mcc: u16, mnc: u16, apn: &str) -> Option<(String, Option<String>)> {
+    let (_, mmsc, proxy) = mms_where(xml, mcc, mnc, |a| a.eq_ignore_ascii_case(apn))?;
+    Some((mmsc, proxy))
+}
+
+fn mms_where(
+    xml: &str,
+    mcc: u16,
+    mnc: u16,
+    wanted: impl Fn(&str) -> bool,
+) -> Option<(String, String, Option<String>)> {
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()
@@ -125,6 +141,7 @@ pub fn mms_from_providers(
                 .any(|id| number(id, "mcc") == Some(mcc) && number(id, "mnc") == Some(mnc))
         })
         .flat_map(|gsm| gsm.children().filter(|n| n.has_tag_name("apn")))
+        .filter(|apn| apn.attribute("value").is_some_and(&wanted))
         .find_map(|apn| {
             let mmsc = child_text(apn, "mmsc")?;
             let proxy = child_text(apn, "mmsproxy").map(|host| match child_text(apn, "mmsport") {
@@ -223,5 +240,9 @@ mod tests {
             ))
         );
         assert_eq!(mms_from_providers(XML, 222, 1), None);
+        // Only over its own access point.
+        let own = mmsc_of(XML, 222, 50, "MMS.iliad.it");
+        assert_eq!(own.unwrap().0, "http://mms.iliad.it");
+        assert_eq!(mmsc_of(XML, 222, 50, "iliad"), None);
     }
 }
