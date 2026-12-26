@@ -1456,6 +1456,11 @@ impl Life {
             Command::SetDeliveryReports(enabled, reply) => {
                 d.set_delivery_reports(enabled, reply).await;
             }
+            Command::SendMms(_, reply) => {
+                let _ = reply.try_send(Err(Error::NotSupported(
+                    "no MMS from this modem yet".into(),
+                )));
+            }
             Command::Send(id) => {
                 if self
                     .sms
