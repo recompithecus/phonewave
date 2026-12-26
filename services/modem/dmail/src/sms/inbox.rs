@@ -23,7 +23,7 @@ use crate::daemon::log;
 /// The public half, beside the store.
 const PUBLIC: &str = "inbox.pub";
 /// The secret half, in the store.
-const SECRET: &str = "inbox.key";
+pub(crate) const SECRET: &str = "inbox.key";
 /// The sealed files, beside the store.
 const FOLDER: &str = "inbox";
 const SEALED: &str = "sealed";
