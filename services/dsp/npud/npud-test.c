@@ -1,5 +1,6 @@
 /* Standalone test client for fsr4-npud.
  *   fsr4-npud-test WEIGHTS.bin [INPUT.bin EXPECTED.bin] [TW TH] [RUNS]
+ * Connects to @denial-npud, or to the filesystem socket NPUD_SOCKET names.
  */
 #define _GNU_SOURCE
 #include "npud-proto.h"
@@ -127,15 +128,29 @@ int main(int argc, char **argv)
 	uint32_t th = (argc >= 6) ? (uint32_t)atoi(argv[5]) : 540;
 	int runs = (argc >= 7) ? atoi(argv[6]) : 10;
 
+	/* NPUD_SOCKET=PATH: npud's filesystem socket (NPUD_SOCK_PATH) instead
+	 * of the abstract one. */
+	const char *sock_path = getenv("NPUD_SOCKET");
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	struct sockaddr_un addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	addr.sun_path[0] = '\0';
-	memcpy(addr.sun_path + 1, NPUD_SOCK_NAME, strlen(NPUD_SOCK_NAME));
-	socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(NPUD_SOCK_NAME));
+	socklen_t alen;
+	if (sock_path && *sock_path) {
+		if (strlen(sock_path) >= sizeof(addr.sun_path)) {
+			fprintf(stderr, "NPUD_SOCKET: path too long\n");
+			return 2;
+		}
+		strcpy(addr.sun_path, sock_path);
+		alen = (socklen_t)sizeof(addr);
+	} else {
+		addr.sun_path[0] = '\0';
+		memcpy(addr.sun_path + 1, NPUD_SOCK_NAME, strlen(NPUD_SOCK_NAME));
+		alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(NPUD_SOCK_NAME));
+	}
 	if (connect(fd, (struct sockaddr *)&addr, alen) < 0) {
-		perror("connect @denial-fsr4-npu");
+		fprintf(stderr, "connect %s%s: %s\n", sock_path && *sock_path ? "" : "@",
+			sock_path && *sock_path ? sock_path : NPUD_SOCK_NAME, strerror(errno));
 		return 1;
 	}
 
