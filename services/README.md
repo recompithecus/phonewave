@@ -34,6 +34,7 @@ tests, packaging and README.
 | [`audio/sounds`](audio/sounds) | Denial's ringtones, notification sounds and alarms as code: a library for what rings, a program for deniald and Settings | any |
 | [`audio/tone-decoder`](audio/tone-decoder) | Library: decodes and loops a tone file for what rings | any |
 | [`audio/lpi-gate`](audio/lpi-gate) | Low-Power Island speech-gating daemon over `/dev/q6apm-lpi` with clean ALSA VA capture handoff | any with `/dev/q6apm-lpi` (`erhai`) |
+| [`modem/divergence`](modem/divergence) | Counts mobile data per SIM and billing cycle, from dmail's data link (`org.divergence.Usage1`) | where dmail runs |
 | [`modem/dmail`](modem/dmail) | Modem service replacing ModemManager: SIM, registration, data, SMS | `aston`, `roadstr` |
 
 A service that works on any device never hard-codes one. It reads
