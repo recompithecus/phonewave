@@ -1,10 +1,13 @@
 //! MMS PDUs (OMA-TS-MMS_ENC): the notice of a new message
-//! (m-notification-ind), the message fetched (m-retrieve.conf), and the
-//! answer to the notice (m-notifyresp-ind).
+//! (m-notification-ind), the message fetched (m-retrieve.conf), the answer to
+//! the notice (m-notifyresp-ind), and a message sent (m-send.req, m-send.conf).
 
-use super::wsp::{self, ContentType, Error, Part, Reader, Result};
+use super::send::Outgoing;
+use super::wsp::{self, ContentType, Error, Part, Reader, Result, put_uintvar};
 
 /// X-Mms-Message-Type values.
+pub const SEND_REQ: u8 = 0x80;
+pub const SEND_CONF: u8 = 0x81;
 pub const NOTIFICATION_IND: u8 = 0x82;
 pub const NOTIFYRESP_IND: u8 = 0x83;
 pub const RETRIEVE_CONF: u8 = 0x84;
@@ -20,8 +23,11 @@ const EXPIRY: u8 = 0x08;
 const FROM: u8 = 0x09;
 const MESSAGE_ID: u8 = 0x0b;
 const MESSAGE_TYPE: u8 = 0x0c;
+const DELIVERY_REPORT: u8 = 0x06;
 const MMS_VERSION: u8 = 0x0d;
 const MESSAGE_SIZE: u8 = 0x0e;
+const READ_REPORT: u8 = 0x10;
+const RESPONSE_STATUS: u8 = 0x12;
 const STATUS: u8 = 0x15;
 const SUBJECT: u8 = 0x16;
 const TO: u8 = 0x17;
@@ -52,6 +58,7 @@ pub struct Headers {
     /// Absolute (Unix seconds) or relative (seconds from receipt).
     pub expiry: Option<Expiry>,
     pub retrieve_status: Option<u8>,
+    pub response_status: Option<u8>,
     pub content_type: Option<ContentType>,
 }
 
@@ -113,6 +120,7 @@ pub fn headers(pdu: &[u8]) -> Result<(Headers, &[u8])> {
                 });
             }
             RETRIEVE_STATUS => h.retrieve_status = Some(r.u8()?),
+            RESPONSE_STATUS => h.response_status = Some(r.u8()?),
             MMS_VERSION | STATUS => {
                 r.u8()?;
             }
@@ -204,6 +212,89 @@ pub fn notifyresp(transaction_id: &str, status: u8) -> Vec<u8> {
     p
 }
 
+/// `n` octets follow.
+fn put_length(out: &mut Vec<u8>, n: usize) {
+    if n <= 30 {
+        out.push(n as u8);
+    } else {
+        out.push(31);
+        put_uintvar(out, n as u32);
+    }
+}
+
+/// A text with its end. What would end it early, or start another header, is
+/// left out.
+fn put_text(out: &mut Vec<u8>, text: &str) {
+    out.extend(text.bytes().filter(|b| (0x20..0x7f).contains(b)));
+    out.push(0);
+}
+
+/// One part of a multipart body, with the headers after its content type.
+fn put_part(out: &mut Vec<u8>, content_type: &[u8], name: &str, data: &[u8]) {
+    let mut headers = content_type.to_vec();
+    headers.push(0xc0); // Content-ID, a quoted string
+    headers.push(b'"');
+    put_text(&mut headers, &format!("<{name}>"));
+    headers.push(0x8e); // Content-Location
+    put_text(&mut headers, name);
+    put_uintvar(out, headers.len() as u32);
+    put_uintvar(out, data.len() as u32);
+    out.extend_from_slice(&headers);
+    out.extend_from_slice(data);
+}
+
+/// m-send.req: `message` to one number. The MMSC puts in whom it is from.
+pub fn send_req(transaction_id: &str, message: &Outgoing, now: i64) -> Vec<u8> {
+    let mut p = vec![0x80 | MESSAGE_TYPE, SEND_REQ, 0x80 | TRANSACTION_ID];
+    put_text(&mut p, transaction_id);
+    p.extend_from_slice(&[0x80 | MMS_VERSION, VERSION_1_2, 0x80 | DATE, 4]);
+    p.extend_from_slice(&(now.clamp(0, u32::MAX.into()) as u32).to_be_bytes());
+    // From: the insert-address token.
+    p.extend_from_slice(&[0x80 | FROM, 1, 0x81]);
+    p.push(0x80 | TO);
+    put_text(&mut p, &format!("{}/TYPE=PLMN", message.to));
+    // No reports: nobody reads them yet.
+    p.extend_from_slice(&[0x80 | DELIVERY_REPORT, 0x81, 0x80 | READ_REPORT, 0x81]);
+    // multipart.mixed: a layout (SMIL) would only say "one below the other".
+    p.extend_from_slice(&[0x80 | CONTENT_TYPE, 0xa3]);
+    let words = !message.text.is_empty();
+    put_uintvar(&mut p, (message.files.len() + usize::from(words)) as u32);
+    if words {
+        // text/plain; charset=utf-8
+        put_part(
+            &mut p,
+            &[3, 0x83, 0x81, 0xea],
+            "text.txt",
+            message.text.as_bytes(),
+        );
+    }
+    for (n, file) in message.files.iter().enumerate() {
+        let name = format!("{n}-{}", file.name);
+        let mut inner = vec![];
+        put_text(&mut inner, &file.kind);
+        inner.push(0x85); // Name
+        put_text(&mut inner, &name);
+        let mut content_type = vec![];
+        put_length(&mut content_type, inner.len());
+        content_type.extend(inner);
+        put_part(&mut p, &content_type, &name, &file.data);
+    }
+    p
+}
+
+/// m-send.conf: None when the MMSC took it, else its X-Mms-Response-Status.
+pub fn send_conf(pdu: &[u8]) -> Result<Option<u8>> {
+    let (h, _) = headers(pdu)?;
+    if h.message_type != SEND_CONF {
+        return Err(Error::Malformed("message type, not m-send.conf"));
+    }
+    match h.response_status {
+        Some(RETRIEVE_OK) => Ok(None),
+        Some(status) => Ok(Some(status)),
+        None => Err(Error::Malformed("no response status")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +353,54 @@ mod tests {
     fn refuses_a_failed_fetch() {
         // Retrieve-Status 0xc0, permanent failure
         assert!(retrieve_conf(&[0x8c, 0x84, 0x99, 0xc0, 0x83, 0x00]).is_err());
+    }
+
+    #[test]
+    fn a_sent_message_reads_as_it_was_meant() {
+        use super::super::send::File;
+        let file = |kind: &str, name: &str, data: &[u8]| File {
+            kind: kind.into(),
+            name: name.into(),
+            data: data.to_vec(),
+        };
+        let long = vec![7; 70_000];
+        let message = Outgoing {
+            to: "+15550001111".into(),
+            text: "Schau, ein Drache 🪁".into(),
+            files: vec![
+                file("image/jpeg", "a.jpg", &long),
+                // Neither a line end nor a NUL starts a header of its own.
+                file("image/png\0\u{8d}", "b\0\r\n\u{17}c.png", &[0x89, 0]),
+            ],
+        };
+        let p = send_req("T-1", &message, 1_700_000_000);
+        assert_eq!(p[..3], [0x8c, SEND_REQ, 0x98]);
+        let (h, body) = headers(&p).unwrap();
+        assert_eq!(h.transaction_id.as_deref(), Some("T-1"));
+        assert_eq!((h.to, h.from), (vec!["+15550001111".to_owned()], None));
+        assert_eq!(h.date, Some(1_700_000_000));
+        let parts = wsp::multipart(body).unwrap();
+        assert_eq!(parts.len(), 3);
+        let text = &parts[0];
+        assert_eq!(text.content_type.media, "text/plain");
+        let charset = text.content_type.charset.unwrap();
+        assert_eq!(wsp::decode_charset(charset, &text.data), message.text);
+        assert_eq!(parts[1].content_type.media, "image/jpeg");
+        assert_eq!(parts[1].data, long);
+        assert_eq!(parts[1].content_type.name.as_deref(), Some("0-a.jpg"));
+        assert_eq!(parts[2].content_type.media, "image/png");
+        assert_eq!(parts[2].content_location.as_deref(), Some("1-bc.png"));
+        assert_eq!(parts[2].data, [0x89, 0]);
+    }
+
+    #[test]
+    fn reads_what_the_mmsc_says_to_a_sent_message() {
+        let conf = |status: u8| [0x8c, SEND_CONF, 0x98, b'T', 0, 0x8d, 0x92, 0x92, status];
+        assert_eq!(send_conf(&conf(0x80)), Ok(None));
+        assert_eq!(send_conf(&conf(0xe1)), Ok(Some(0xe1)));
+        assert!(send_conf(&conf(0x80)[..7]).is_err());
+        assert!(send_conf(b"<html>").is_err());
+        assert!(send_conf(&[]).is_err());
     }
 
     #[test]

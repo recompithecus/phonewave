@@ -1946,6 +1946,11 @@ impl AtLife {
                 d.bus.publish_delivery_reports(on);
                 let _ = reply.try_send(Ok(()));
             }
+            Command::SendMms(_, reply) => {
+                let _ = reply.try_send(Err(Error::NotSupported(
+                    "no MMS from this modem yet".into(),
+                )));
+            }
             Command::Send(id) => {
                 self.send_sms(d, id).await;
             }
