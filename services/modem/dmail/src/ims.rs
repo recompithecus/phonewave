@@ -55,6 +55,7 @@ const QOS_BIND_MUX: u16 = 0x2b;
 const QOS_BIND_SUBSCRIPTION: u16 = 0x2d;
 const IMSA_REGISTER_INDICATIONS: u16 = 0x22;
 const IMSA_REGISTRATION_CHANGED: u16 = 0x23;
+const IMSA_SERVICES: u16 = 0x21;
 const IMSA_BIND: u16 = 0x33;
 
 /// The connection manager the modem looks for on this side.
@@ -98,6 +99,19 @@ impl Registration {
             Registration::Registering => "registering",
             Registration::Registered => "registered",
         }
+    }
+}
+
+/// Whether IMS takes SMS now, in a word.
+pub async fn sms_service(imsa: &Client) -> String {
+    match imsa.call(Message::request(IMSA_SERVICES), TIMEOUT).await {
+        Err(e) => format!("unknown ({e})"),
+        Ok(reply) => match reply.tlv(0x10) {
+            Some(&[2, 0, 0, 0]) => "available".into(),
+            Some(&[1, 0, 0, 0]) => "limited".into(),
+            Some(&[0, 0, 0, 0]) => "unavailable".into(),
+            other => format!("unknown ({other:?})"),
+        },
     }
 }
 
@@ -587,6 +601,9 @@ impl<'a> Ims<'a> {
                         && let Some(r) = attempt.registered(now == 1)
                     {
                         report(r);
+                        if r == Registration::Registered {
+                            self.tell_sms().await;
+                        }
                     }
                 }
                 Turn::Nas(msg) => {
@@ -691,6 +708,12 @@ impl<'a> Ims<'a> {
             }
             _ => self.reply(answer(&msg, DCM_OK), from).await,
         }
+    }
+
+    /// Says in the journal whether IMS takes SMS now: where a cell takes none, that
+    /// is the only way for a text.
+    async fn tell_sms(&self) {
+        log(format!("SMS over IMS: {}", sms_service(&self.imsa).await));
     }
 
     async fn send_properties(&self) -> Result<(), String> {

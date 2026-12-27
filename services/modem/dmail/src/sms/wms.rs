@@ -76,17 +76,17 @@ pub async fn ack(wms: &Client, transaction: u32, on_ims: bool) -> Result<(), Err
     wms.call(msg, TIMEOUT).await.map(drop)
 }
 
-/// Sends one SMS-SUBMIT TPDU with its SMSC field in front. Returns the
+/// Sends one SMS-SUBMIT TPDU with its SMSC field in front, over IMS or by the
+/// network's own way. The modem does not choose by itself. Returns the
 /// outcome, the message reference on success, and the RP and TP causes the
 /// modem reports on failure.
-pub async fn raw_send(
-    wms: &Client,
-    pdu: &[u8],
-) -> Result<(Result<u16, Error>, Option<(u16, u8)>), Error> {
+pub async fn raw_send(wms: &Client, pdu: &[u8], over_ims: bool) -> super::send::Answer {
     let mut data = vec![FORMAT_GW_PP];
     data.extend_from_slice(&(pdu.len() as u16).to_le_bytes());
     data.extend_from_slice(pdu);
-    let msg = Message::request(RAW_SEND).with(0x01, data).with(0x13, [0]);
+    let msg = Message::request(RAW_SEND)
+        .with(0x01, data)
+        .with(0x13, [over_ims as u8]);
     let reply = wms.request(msg, SEND_TIMEOUT).await?;
     let cause = match reply.tlv(0x12) {
         Some(&[r0, r1, tp]) => Some((u16::from_le_bytes([r0, r1]), tp)),

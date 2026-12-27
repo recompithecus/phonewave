@@ -18,7 +18,7 @@ use dmail::qrtr::{self, Event, Lookup};
 use dmail::sim::{self, Pin};
 use dmail::sms::pdu;
 use dmail::sms::wms::{self, Incoming};
-use dmail::{location as loc, modem, network};
+use dmail::{ims, location as loc, modem, network};
 use futures_lite::{StreamExt, future};
 
 const USAGE: &str = "usage: dmailctl services
@@ -27,7 +27,7 @@ const USAGE: &str = "usage: dmailctl services
        dmailctl unlock
        dmailctl sms routes
        dmailctl sms listen
-       dmailctl sms send NUMBER|self TEXT
+       dmailctl sms send NUMBER|self TEXT [network|ims]
        dmailctl data up APN
        dmailctl watch
        dmailctl radio cycle
@@ -53,7 +53,11 @@ fn main() -> ExitCode {
         ["volte", "off"] => future::block_on(volte(false)),
         ["sms", "routes"] => future::block_on(routes()),
         ["sms", "listen"] => future::block_on(listen()),
-        ["sms", "send", number, text] => future::block_on(send(number, text)),
+        ["sms", "send", number, text] => future::block_on(send(number, text, None)),
+        ["sms", "send", number, text, "network"] => {
+            future::block_on(send(number, text, Some(false)))
+        }
+        ["sms", "send", number, text, "ims"] => future::block_on(send(number, text, Some(true))),
         ["location"] | ["location", "raw"] => Signals::new([Signal::Term, Signal::Int])
             .map_err(Into::into)
             .and_then(|mut signals| future::block_on(location(&mut signals, args.len() == 2))),
@@ -195,6 +199,11 @@ async fn status() -> Result {
     let s = network::serving(&nas).await?;
     let technology = network::shown_technology(&nas, &s).await?;
     println!("network: {}", network_line(&s, technology));
+    println!("cell: {}", s.cell(technology));
+    println!(
+        "SMS over IMS: {}",
+        ims::sms_service(&client(service::IMSA).await?).await
+    );
     let (usage, voice) = network::voice_preference(&nas).await?;
     println!(
         "usage {usage:?} (1 voice, 2 data centric), voice domain {voice:?} (2 cs, 3 ps preferred)"
@@ -519,8 +528,9 @@ async fn number() -> Result {
     Ok(())
 }
 
-/// Sends `text` to `number`, or to the SIM's own number for "self".
-async fn send(number: &str, text: &str) -> Result {
+/// Sends `text` to `number`, or to the SIM's own number for "self". `road` says
+/// whether over IMS; without it as dmail does, the network's first.
+async fn send(number: &str, text: &str, road: Option<bool>) -> Result {
     let own;
     let number = match number {
         "self" => {
@@ -533,15 +543,24 @@ async fn send(number: &str, text: &str) -> Result {
     let parts =
         pdu::encode_submit(number, text, nanos as u8, false).map_err(|e| format!("{e:?}"))?;
     let wms = client(service::WMS).await?;
-    for (part, n) in parts.iter().zip(1..) {
-        match wms::raw_send(&wms, part).await? {
-            (Ok(reference), _) => println!("part {n}/{}: sent, reference {reference}", parts.len()),
-            (Err(e), cause) => {
-                return Err(format!("part {n}/{}: {e}, cause {cause:?}", parts.len()).into());
-            }
+    let one = async |part: &[u8], over_ims: bool| {
+        let over_ims = road.unwrap_or(over_ims);
+        let answer = wms::raw_send(&wms, part, over_ims).await;
+        let way = if over_ims {
+            "over IMS"
+        } else {
+            "by the network"
+        };
+        match &answer {
+            Ok((Ok(reference), _)) => println!("{way}: sent, reference {reference}"),
+            Ok((Err(e), cause)) => println!("{way}: {e}, cause {cause:?}"),
+            Err(e) => println!("{way}: {e}"),
         }
-    }
-    Ok(())
+        answer
+    };
+    let sent = dmail::sms::send::parts(&parts, road.is_none(), one).await;
+    sent.map(drop)
+        .map_err(|e| format!("{}: {}", e.state(), e.why()).into())
 }
 
 /// The session link, the same name dmail gives it.

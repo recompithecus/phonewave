@@ -57,7 +57,13 @@ pub const INFORMATION_UNAVAILABLE: u16 = 0x4a;
 /// The modem turned a request down because it did not accept an argument,
 /// such as the LOC client type.
 pub const INVALID_ARGUMENT: u16 = 0x30;
-const DEVICE_NOT_READY: u16 = 0x34;
+pub const DEVICE_NOT_READY: u16 = 0x34;
+/// No network, or none that takes the request the way it was meant to go.
+pub const NETWORK_NOT_READY: u16 = 0x35;
+pub const MALFORMED_MESSAGE: u16 = 0x01;
+/// The network said no to an SMS; its causes come with it.
+pub const WMS_CAUSE_CODE: u16 = 0x36;
+pub const WMS_ENCODING: u16 = 0x3a;
 const UIM_UNINITIALIZED: u16 = 0x25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
