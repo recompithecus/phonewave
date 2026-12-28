@@ -4,5 +4,6 @@
 pub mod gsm7;
 pub mod inbox;
 pub mod pdu;
+pub mod send;
 pub mod store;
 pub mod wms;

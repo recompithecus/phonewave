@@ -35,7 +35,9 @@ pub struct File {
 /// Why it is not surely sent.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// It surely reached nobody: no connection, or the MMSC said no.
+    /// Nothing left the phone: no connection. It can go later.
+    Unsent(String),
+    /// It surely reached nobody: the MMSC said no.
     Refused(String),
     /// The MMSC may have it.
     Unknown(String),
@@ -45,6 +47,7 @@ impl Failure {
     /// The message's state.
     pub fn state(&self) -> &'static str {
         match self {
+            Failure::Unsent(_) => "unsent",
             Failure::Refused(_) => "refused",
             Failure::Unknown(_) => "failed",
         }
@@ -54,7 +57,7 @@ impl Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failure::Refused(e) => write!(f, "not sent: {e}"),
+            Failure::Unsent(e) | Failure::Refused(e) => write!(f, "not sent: {e}"),
             Failure::Unknown(e) => write!(f, "nobody knows whether it was sent: {e}"),
         }
     }
@@ -140,8 +143,9 @@ pub fn check(message: &Outgoing) -> Result<(), String> {
 pub fn run(job: &Job, message: &Outgoing, now: i64) -> Result<(), Failure> {
     let to = job.notify_url.as_deref().unwrap_or_default();
     let body = pdu::send_req(&job.transaction_id, message, now);
-    let refused = |e: io::Error| Failure::Refused(e.to_string());
-    let line = http::open(to, job.link, &job.dns, job.proxy.as_deref()).map_err(refused)?;
+    http::parse_url(to).map_err(|e| Failure::Refused(e.to_string()))?;
+    let unsent = |e: io::Error| Failure::Unsent(e.to_string());
+    let line = http::open(to, job.link, &job.dns, job.proxy.as_deref()).map_err(unsent)?;
     let mut headers = vec![USER_AGENT.to_owned()];
     headers.extend(job.headers.iter().cloned());
     let answer = line
@@ -251,7 +255,7 @@ mod tests {
         let url = format!("http://{}/", port.local_addr().unwrap());
         drop(port);
         let went = run(&job(&url), &message(), 0);
-        assert_eq!(went.unwrap_err().state(), "refused");
+        assert_eq!(went.unwrap_err().state(), "unsent");
         let went = run(&job("https://m/"), &message(), 0);
         assert_eq!(went.unwrap_err().state(), "refused");
     }
