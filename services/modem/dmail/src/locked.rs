@@ -44,71 +44,119 @@ pub enum News {
 /// the MMS files of messages gone and fails messages cut off while sending.
 pub fn open(state_dir: &Path, held: &[Event]) -> Result<(Store, Vec<News>), String> {
     let dir = state_dir.join(config::STORE);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let moved = move_old(state_dir, &dir).map_err(|e| format!("moving the store: {e}"))?;
-    let store = Store::open(&dir.join(DATABASE)).map_err(|e| format!("message store: {e}"))?;
-    if moved {
-        let from = state_dir.join("mms");
-        let to = dir.join("mms");
-        let parts = store
-            .move_parts(&from.to_string_lossy(), &to.to_string_lossy())
-            .map_err(|e| format!("message store: {e}"))?;
-        log(format!(
-            "moved the message store into {} ({parts} MMS parts)",
-            dir.display()
-        ));
-    }
-    let mut store = store;
-    let secret = inbox::secret(&dir, state_dir).map_err(|e| format!("inbox key: {e}"))?;
+    let mut store = prepare(state_dir, &dir)
+        .map_err(|e| format!("message store: {e}; nothing deleted, will retry on next open"))?;
+    let secret =
+        inbox::secret(&dir, state_dir).map_err(|e| format!("inbox key: {e}; nothing deleted"))?;
+    let failure = |e| format!("message store: {e}; no messages or MMS files deleted");
     let mut news = Vec::new();
     for event in held {
-        merge(&mut store, event, &mut news).map_err(|e| format!("message store: {e}"))?;
+        merge(&mut store, event, &mut news).map_err(failure)?;
     }
     for (path, event) in inbox::sealed(state_dir, &secret) {
-        merge(&mut store, &event, &mut news).map_err(|e| format!("message store: {e}"))?;
+        merge(&mut store, &event, &mut news).map_err(failure)?;
         if let Err(e) = fs::remove_file(&path) {
             log(format!("{}: {e}", path.display()));
         }
     }
-    let stale = store
-        .flush_stale_parts(now())
-        .map_err(|e| format!("message store: {e}"))?;
+    let stale = store.flush_stale_parts(now()).map_err(failure)?;
     news.extend(stale.into_iter().map(|(id, peer)| News::Received(id, peer)));
-    crate::mms::sweep(&store, &dir.join("mms"));
-    let unsent = store
-        .fail_unsent()
-        .map_err(|e| format!("message store: {e}"))?;
+    let unsent = store.fail_unsent().map_err(failure)?;
     if !unsent.is_empty() {
         log(format!(
             "{} messages were cut off while sending",
             unsent.len()
         ));
     }
+    crate::mms::sweep(&store, &dir.join("mms"));
     Ok((store, news))
 }
 
-/// An older dmail kept the store and the MMS parts in `state_dir` itself.
-/// Moves them into the store's folder `dir`; true if there were any.
-fn move_old(state_dir: &Path, dir: &Path) -> io::Result<bool> {
-    if !state_dir.join(DATABASE).exists() || dir.join(DATABASE).exists() {
-        return Ok(false);
+fn prepare(state: &Path, dir: &Path) -> Result<Store, String> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    move_old(state, dir).map_err(|e| format!("moving files to {}: {e}", dir.display()))?;
+    let store = Store::open(&dir.join(DATABASE)).map_err(|e| format!("opening database: {e}"))?;
+    // The last start may have moved every file but failed to commit this
+    // update. Only rows still naming the old directory match it.
+    let parts = store
+        .move_parts(
+            &state.join("mms").to_string_lossy(),
+            &dir.join("mms").to_string_lossy(),
+        )
+        .map_err(|e| format!("updating MMS paths: {e}"))?;
+    if parts != 0 {
+        log(format!("updated {parts} MMS paths in {}", dir.display()));
     }
-    // The database with its journal and copies kept before schema steps.
-    for entry in fs::read_dir(state_dir)? {
+    Ok(store)
+}
+
+/// Only dmail writes this directory. Move the database last, after its WAL,
+/// journals, backups and pictures. On restart only remaining files are listed.
+/// Also finish an older, database-first move before SQLite can create a WAL.
+fn move_old(state: &Path, dir: &Path) -> io::Result<()> {
+    let old = state.join(DATABASE);
+    let new = dir.join(DATABASE);
+    let moving = old.try_exists()?;
+    let installed = new.try_exists()?;
+    if moving && installed {
+        log(format!(
+            "two message stores: using {}; messages in {} are not shown; kept both, nothing deleted",
+            new.display(),
+            old.display()
+        ));
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(state)? {
         let name = entry?.file_name();
-        if name.to_string_lossy().starts_with(DATABASE) {
-            fs::rename(state_dir.join(&name), dir.join(&name))?;
+        if name == "mms"
+            || (name != DATABASE && name.as_encoded_bytes().starts_with(DATABASE.as_bytes()))
+        {
+            files.push(name);
         }
     }
-    let mms = state_dir.join("mms");
-    if mms.exists() {
-        fs::rename(&mms, dir.join("mms"))?;
+    if !moving && files.is_empty() {
+        return Ok(());
     }
-    Ok(true)
+    // Even without encryption, open creates the key only after the database
+    // and its MMS paths are ready. A rollback moves the database back but
+    // leaves the key, so the key alone does not prove a completed move.
+    if installed && dir.join(inbox::SECRET).try_exists()? {
+        log(format!(
+            "message store already opened; leaving {files:?} in {}; nothing deleted",
+            state.display()
+        ));
+        return Ok(());
+    }
+    if !moving && !installed {
+        // No database owns these files. Never attach them to a fresh one.
+        log(format!(
+            "no message database; leaving {files:?} in {}; nothing deleted",
+            state.display()
+        ));
+        return Ok(());
+    }
+    if moving {
+        files.push(DATABASE.into());
+    }
+    for name in &files {
+        if dir.join(name).try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists in both locations", name.to_string_lossy()),
+            ));
+        }
+    }
+    for name in files {
+        fs::rename(state.join(&name), dir.join(&name))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy())))?;
+    }
+    log(format!("moved message store files into {}", dir.display()));
+    Ok(())
 }
 
 /// Takes one event that came while the phone was locked into the store, as
