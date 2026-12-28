@@ -544,7 +544,8 @@ async fn send(number: &str, text: &str) -> Result {
     Ok(())
 }
 
-const LINK: &str = "rmnet_data0";
+/// The session link, the same name dmail gives it.
+const LINK: &str = "cell0";
 const MUX_ID: u8 = 1;
 const METRIC: u32 = 10000;
 
@@ -594,8 +595,8 @@ async fn hold_session(
     net.set_up(&cfg.ipa_netdev, None)?;
     let wds = client(service::WDS).await?;
     data::bind_mux(&wds, endpoint, MUX_ID).await?;
-    data::prefer_ipv4(&wds).await?;
-    let handle = match data::start(&wds, apn).await? {
+    data::set_family(&wds, data::IPV4).await?;
+    let handle = match data::start(&wds, apn, data::IPV4).await? {
         (Ok(handle), _) => handle,
         (Err(e), why) => return Err(format!("session refused: {e}, {why:?}").into()),
     };

@@ -1,0 +1,3 @@
+# Where a phone runs dmail, divergence counts its mobile data. phonewave-tail
+# reads this from the boot tail's phone.conf.
+modem=dmail	multi-user.target.wants	divergence.service

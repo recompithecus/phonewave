@@ -1,0 +1,15 @@
+# Phonewave's divergence (services/modem/divergence) for the phones. Build: image/pack divergence
+pkgname=divergence
+pkgdesc='Mobile data usage per SIM and billing cycle'
+license=(MIT)
+_src=$startdir/../../../services/modem/divergence
+. "$startdir/../recipe.sh"
+depends=(glibc gcc-libs dbus polkit dmail)
+
+build() {
+  make -C "$_src" TARGET=$TARGET
+}
+
+package() {
+  make -C "$_src" install TARGET=$TARGET DESTDIR="$pkgdir"
+}
