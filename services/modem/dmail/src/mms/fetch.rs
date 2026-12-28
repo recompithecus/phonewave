@@ -166,7 +166,7 @@ fn send(
 
 /// File names from senders are not trusted: letters, digits, dot, dash and
 /// underscore, no leading dot, at most 64.
-fn safe_name(name: &str) -> String {
+pub(super) fn safe_name(name: &str) -> String {
     let mut s: String = name
         .chars()
         .map(|c| {
@@ -204,7 +204,7 @@ fn extension(media: &str) -> &'static str {
     }
 }
 
-fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(super) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut f = fs::OpenOptions::new()
         .write(true)

@@ -242,6 +242,19 @@ pub fn request(
     dns: &[IpAddr],
     proxy: Option<&str>,
 ) -> io::Result<Response> {
+    open(url, link, dns, proxy)?.talk(method, headers, body)
+}
+
+/// A connection to a server, before anything was said on it. Until `talk` the
+/// server knows of nothing.
+pub struct Line {
+    stream: TcpStream,
+    /// What the request line and the Host header name.
+    target: String,
+    host: String,
+}
+
+pub fn open(url: &str, link: &str, dns: &[IpAddr], proxy: Option<&str>) -> io::Result<Line> {
     let u = parse_url(url)?;
     let (to, target) = match proxy {
         Some(p) => (format!("http://{p}"), url),
@@ -260,12 +273,49 @@ pub fn request(
             Err(e) => last = e,
         }
     }
-    let mut stream = stream.ok_or(last)?;
+    let stream = stream.ok_or(last)?;
     let host = if u.port == 80 {
         u.host.to_owned()
     } else {
         format!("{}:{}", u.host, u.port)
     };
+    Ok(Line {
+        stream,
+        target: target.to_owned(),
+        host,
+    })
+}
+
+impl Line {
+    /// The one request on it, and its answer.
+    pub fn talk(
+        self,
+        method: &str,
+        headers: &[String],
+        body: Option<(&str, &[u8])>,
+    ) -> io::Result<Response> {
+        let Self {
+            mut stream,
+            target,
+            host,
+        } = self;
+        ask(&mut stream, method, &target, &host, headers, body)?;
+        read_response(BufReader::new(Bounded {
+            from: stream,
+            left: HEAD_MAX + 2 * BODY_MAX,
+            until: Instant::now() + WHOLE,
+        }))
+    }
+}
+
+fn ask(
+    stream: &mut TcpStream,
+    method: &str,
+    target: &str,
+    host: &str,
+    headers: &[String],
+    body: Option<(&str, &[u8])>,
+) -> io::Result<()> {
     let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     for h in headers {
         req.push_str(h);
@@ -282,11 +332,7 @@ pub fn request(
     if let Some((_, data)) = body {
         stream.write_all(data)?;
     }
-    read_response(BufReader::new(Bounded {
-        from: stream,
-        left: HEAD_MAX + 2 * BODY_MAX,
-        until: Instant::now() + WHOLE,
-    }))
+    Ok(())
 }
 
 /// Reads until a time, and no more than so many octets, whatever the server
