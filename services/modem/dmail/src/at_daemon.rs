@@ -1712,7 +1712,9 @@ impl AtLife {
                 }
             }
             Ok(pdu::Tpdu::PortData(p)) => {
-                crate::daemon::port_data(&mut d.store.lock().unwrap(), tpdu, &p, now())
+                let store = &mut d.store.lock().unwrap();
+                let change = crate::daemon::port_data(store, tpdu, &p, now());
+                d.bus.mms_notices_changed(change);
             }
             Err(e) => log(format!("undecodable SMS PDU: {e}")),
         }

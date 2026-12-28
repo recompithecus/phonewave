@@ -6,10 +6,15 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
+/// A whole answer. A server that sends one octet a minute would hold up every
+/// later message.
+const WHOLE: Duration = Duration::from_secs(5 * 60);
+/// Its status and headers.
+const HEAD_MAX: usize = 64 << 10;
 /// No MMS is bigger: carriers cap them near 1 MB.
 const BODY_MAX: usize = 8 << 20;
 
@@ -277,7 +282,34 @@ pub fn request(
     if let Some((_, data)) = body {
         stream.write_all(data)?;
     }
-    read_response(BufReader::new(stream))
+    read_response(BufReader::new(Bounded {
+        from: stream,
+        left: HEAD_MAX + 2 * BODY_MAX,
+        until: Instant::now() + WHOLE,
+    }))
+}
+
+/// Reads until a time, and no more than so many octets, whatever the server
+/// says about its answer.
+struct Bounded<R> {
+    from: R,
+    left: usize,
+    until: Instant,
+}
+
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 || Instant::now() >= self.until {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the answer has no end",
+            ));
+        }
+        let most = buf.len().min(self.left);
+        let n = self.from.read(&mut buf[..most])?;
+        self.left -= n;
+        Ok(n)
+    }
 }
 
 fn read_response(mut r: impl BufRead) -> io::Result<Response> {
@@ -381,6 +413,18 @@ mod tests {
         assert!(read_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc"[..]).is_err());
         // A chunk size near usize::MAX must not wrap the size check.
         assert!(read_response(&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nffffffffffffffff\r\nde\r\n0\r\n\r\n"[..]).is_err());
+    }
+
+    #[test]
+    fn an_answer_without_end_ends() {
+        let endless = |left, until| Bounded {
+            from: io::repeat(b'a'),
+            left,
+            until,
+        };
+        let later = Instant::now() + WHOLE;
+        assert!(read_response(BufReader::new(endless(1 << 20, later))).is_err());
+        assert!(read_response(BufReader::new(endless(1 << 20, Instant::now()))).is_err());
     }
 
     #[test]
