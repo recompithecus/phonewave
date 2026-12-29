@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.denialwm.Speech
+Exec=/usr/bin/speechd
+SystemdService=speechd.service
