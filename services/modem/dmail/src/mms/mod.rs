@@ -31,13 +31,20 @@ pub fn sweep(store: &Store, base: &Path) {
     if store.is_locked() {
         return;
     }
-    let Ok(entries) = fs::read_dir(base) else {
-        return;
+    let entries = match fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => return log(format!("MMS folder: {e}; nothing deleted")),
     };
     let (paths, pending) = match store.mms_kept() {
         Ok(kept) => kept,
-        Err(e) => return log(format!("MMS files: {e}")),
+        Err(e) => return log(format!("MMS files: {e}; nothing deleted")),
     };
+    // An interrupted move can leave the database naming the old folder.
+    // In that state even a live message looks unreferenced here.
+    if paths.iter().any(|p| !Path::new(p).starts_with(base)) {
+        return log("MMS path outside the current folder; nothing deleted");
+    }
     let keep: HashSet<PathBuf> = paths
         .iter()
         .filter_map(|p| Path::new(p).parent().map(Path::to_path_buf))
