@@ -13,7 +13,7 @@ use zbus::{
 
 use crate::{clock, policy::Settings};
 use std::time::{Duration, Instant};
-type Row = (String, bool, u8, u64, u64, u64, bool);
+type Row = (String, bool, u8, u64, u64, u64, u8);
 pub struct Service {
     pub hint: Option<(i64, i64)>,
     pub cycle: (i64, i64),
@@ -75,13 +75,21 @@ impl Service {
                 let active = self.reporter.is_some()
                     && self.online
                     && self.filter.apps.registered.values().any(|v| v == id);
-                let stopped = active
-                    && s.stopped(
-                        self.filter.apps.visible.contains(id),
-                        self.policy.data_saver,
-                        f.saturating_add(b),
-                    );
-                (id.clone(), s.mobile, s.background, s.limit, f, b, stopped)
+                let state = a.state(
+                    self.cycle.0,
+                    !active || self.filter.apps.visible.contains(id),
+                    self.policy.data_saver,
+                    f.saturating_add(b),
+                );
+                (
+                    id.clone(),
+                    s.mobile,
+                    s.background,
+                    s.limit,
+                    f,
+                    b,
+                    state as u8,
+                )
             })
             .collect()
     }
@@ -181,11 +189,28 @@ policy_interface! {
                     "Expected app ID and background 0, 1 or 2".into(),
                 ));
             }
-            self.policy.apps.entry(app_id).or_default().settings = Settings {
+            self.policy.apps.entry(app_id).or_default().set(Settings {
                 mobile,
                 background,
                 limit,
-            };
+            });
+            self.refresh(&e, true, true).await.map_err(failure)
+        }
+        async fn override_app(
+            &mut self,
+            id: String,
+            #[zbus(header)] header: Header<'_>,
+            #[zbus(connection)] conn: &Connection,
+            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        ) -> fdo::Result<()> {
+            authorize(conn, &header, None).await?;
+            self.refresh(&e, false, false).await.map_err(failure)?;
+            let app = self.policy.apps.get_mut(&id)
+                .ok_or_else(|| Error::InvalidArgs("Unknown app".into()))?;
+            let [front, back] = app.history.counts(self.cycle);
+            if !app.lift(self.cycle.0, front.saturating_add(back)) {
+                return Err(Error::InvalidArgs("App has not reached its limit".into()));
+            }
             self.refresh(&e, true, true).await.map_err(failure)
         }
         async fn report(

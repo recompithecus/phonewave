@@ -141,18 +141,20 @@ impl Filter {
         for (&scope, id) in &self.apps.registered {
             let (token, last) = self.slots[id];
             let app = &policy.apps[id];
-            let settings = &app.settings;
+            let limit = app.effective_limit(cycle.0);
             let front = self.apps.visible.contains(id);
             let [f, b] = app.history.counts(cycle);
             let total = f.saturating_add(b);
-            let stop = settings.stopped(front, policy.data_saver, total);
+            let stop = app
+                .state(cycle.0, front, policy.data_saver, total)
+                .blocked();
             // Absolute threshold in the live counter, including all scopes of this app.
-            let ceiling = if settings.limit == 0 {
+            let ceiling = if limit == 0 {
                 u64::MAX
             } else {
                 last[0]
                     .saturating_add(last[1])
-                    .saturating_add(settings.limit.saturating_sub(total))
+                    .saturating_add(limit.saturating_sub(total))
             };
             let rule = [token, front as u64, stop as u64, ceiling];
             if rules.get(&scope, 0).ok() != Some(rule) {

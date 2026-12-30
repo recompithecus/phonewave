@@ -18,6 +18,8 @@ pub struct App {
     pub settings: Settings,
     pub history: History,
     pub notified: Option<i64>,
+    #[serde(default)]
+    override_cycle: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -38,20 +40,70 @@ impl Settings {
     pub fn exhausted(&self, bytes: u64) -> bool {
         self.limit != 0 && bytes >= self.limit
     }
+    #[cfg(test)]
     pub fn stopped(&self, front: bool, saver: bool, bytes: u64) -> bool {
-        !self.mobile
-            || self.exhausted(bytes)
-            || (!front
-                && match self.background {
-                    1 => false,
-                    2 => true,
-                    _ => saver,
-                })
+        self.state(front, saver, bytes, false).blocked()
+    }
+    fn state(&self, front: bool, saver: bool, bytes: u64, overridden: bool) -> State {
+        if !self.mobile {
+            State::Setting
+        } else if self.exhausted(bytes) && !overridden {
+            State::Limit
+        } else if !front && self.background == 2 {
+            State::Setting
+        } else if !front && self.background == 0 && saver {
+            State::Saver
+        } else if overridden {
+            State::Overridden
+        } else {
+            State::Running
+        }
+    }
+}
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[repr(u8)]
+pub enum State {
+    Running = 0,
+    Saver = 1,
+    Setting = 2,
+    Limit = 3,
+    Overridden = 4,
+}
+impl State {
+    pub fn blocked(self) -> bool {
+        matches!(self, Self::Saver | Self::Setting | Self::Limit)
     }
 }
 impl App {
+    pub fn set(&mut self, settings: Settings) {
+        if self.settings.limit != settings.limit {
+            self.override_cycle = None;
+        }
+        self.settings = settings;
+    }
+    pub fn lift(&mut self, start: i64, total: u64) -> bool {
+        if !self.settings.exhausted(total) {
+            return false;
+        }
+        self.override_cycle = Some(start);
+        true
+    }
+    pub fn effective_limit(&self, start: i64) -> u64 {
+        if self.override_cycle == Some(start) {
+            0
+        } else {
+            self.settings.limit
+        }
+    }
+    pub fn state(&self, start: i64, front: bool, saver: bool, total: u64) -> State {
+        self.settings
+            .state(front, saver, total, self.override_cycle == Some(start))
+    }
     pub fn reached(&mut self, start: i64, total: u64) -> bool {
-        if self.settings.exhausted(total) && self.notified != Some(start) {
+        if self.override_cycle != Some(start)
+            && self.settings.exhausted(total)
+            && self.notified != Some(start)
+        {
             self.notified = Some(start);
             true
         } else {
@@ -90,5 +142,26 @@ mod tests {
         assert!(a.reached(2, 81));
         a.settings.limit = 0;
         assert!(!a.settings.stopped(true, false, 81));
+    }
+
+    #[test]
+    fn override_survives_restart_but_not_new_cycle_or_limit() {
+        let mut app = App::default();
+        app.settings.limit = 100;
+        assert!(!app.lift(1, 99));
+        assert!(app.lift(1, 100));
+        let mut app: App = serde_json::from_slice(&serde_json::to_vec(&app).unwrap()).unwrap();
+        assert_eq!(app.settings.limit, 100);
+        assert_eq!(app.effective_limit(1), 0);
+        assert_eq!(app.state(1, true, true, 120), State::Overridden);
+        assert_eq!(app.state(1, false, true, 120), State::Saver);
+        assert!(!app.reached(1, 120));
+        assert_eq!(app.effective_limit(2), 100);
+        assert_eq!(app.state(2, true, false, 100), State::Limit);
+        app.set(Settings {
+            limit: 110,
+            ..Settings::default()
+        });
+        assert_eq!(app.state(1, true, false, 120), State::Limit);
     }
 }
