@@ -63,8 +63,7 @@ enforces them from boot, with or without a session.
 - Whoever turns mobile data on after the cut-off wins: no limit until the
   cycle ends (`overridden`). `OverrideCycle` ("Turn on anyway") does the
   same and turns data on.
-- `AddToLimit` ("Add 1 GB") sets the limit that far above the total and arms
-  the cut-off again. A limit raised above the total, or removed, does too.
+- Raising the limit above the total or removing it arms the cut-off again.
 - Data comes back on by itself only if the limit took it down: at a new
   cycle, or when one of these lifts the limit.
 
@@ -105,7 +104,6 @@ seconds. Changes go out as PropertiesChanged.
 | `WarningBytes`, `LimitBytes` | `t` | The SIM's warning and limit; 0 for none. The limit stays while `overridden` |
 | `State` | `s` | See above |
 | `SetWarningBytes(t)`, `SetLimitBytes(t)` | | Saved for this SIM |
-| `AddToLimit(t)` | | Limit = total + bytes (or old limit + bytes, if higher); armed again |
 | `OverrideCycle()` | | No limit until the cycle ends; data back on |
 | signal `WarningReached(t used)` | | |
 | signal `LimitReached(t used, b cut)` | | `cut`: the session went down |

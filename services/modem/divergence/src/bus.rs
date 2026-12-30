@@ -3,7 +3,7 @@
 //! times Unix seconds; a cycle runs from `CycleStart` up to `CycleEnd`.
 //!
 //! The warning and the limit are the SIM's: `WarningBytes`, `LimitBytes`,
-//! `State`, their setters, `AddToLimit`, `OverrideCycle` and two signals
+//! `State`, their setters, `OverrideCycle` and two signals
 //! for the notifier. The daemon acts on them (`daemon.rs`).
 
 use std::io;
@@ -372,25 +372,6 @@ impl Usage {
     ) -> Result<(), Error> {
         self.set_guard(conn, &header, &emitter, "limit set", |g, l, total| {
             g.set_limit(l, bytes, total)
-        })
-        .await
-    }
-
-    /// "Add 1 GB": the limit becomes `bytes` above the total (or above the
-    /// old limit, if higher), the cut-off is armed again, and data comes back
-    /// on if the limit had turned it off.
-    async fn add_to_limit(
-        &self,
-        bytes: u64,
-        #[zbus(header)] header: Header<'_>,
-        #[zbus(connection)] conn: &Connection,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> Result<(), Error> {
-        if bytes == 0 {
-            return Err(Error::InvalidArgs("add more than 0 bytes".into()));
-        }
-        self.set_guard(conn, &header, &emitter, "limit raised", |g, l, total| {
-            g.add_to_limit(l, bytes, total)
         })
         .await
     }

@@ -455,9 +455,8 @@ fn each_sim_has_its_own_limit_and_guard() {
     assert_eq!(p.book.state("other", now + 20, &ZONE), State::Ok);
     assert_eq!(p.book.check("", now + 20, &ZONE, on), vec![]);
     // A correction counts against the limit.
-    p.book.guard(SIM, now, &ZONE, |g, l, total| {
-        g.add_to_limit(l, 1000, total)
-    });
+    p.book
+        .guard(SIM, now, &ZONE, |g, l, total| g.set_limit(l, 2600, total));
     p.book.correct(SIM, 3000, now + 20, &ZONE);
     assert_eq!(
         p.book.check(SIM, now + 20, &ZONE, on),

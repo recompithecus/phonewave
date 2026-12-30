@@ -122,35 +122,6 @@ fn a_limit_set_below_the_total_cuts_at_once() {
 }
 
 #[test]
-fn add_to_limit_rearms_and_turns_data_back_on() {
-    let mut l = limits(8 * GB, 10 * GB);
-    let mut g = Guard::default();
-    g.check(l, dec(), 10 * GB, ON);
-    g.check(l, dec(), 10 * GB, OFF);
-    g.add_to_limit(&mut l, GB, 10 * GB);
-    assert_eq!(l.limit, 11 * GB);
-    assert_eq!(g.check(l, dec(), 10 * GB, OFF), vec![Action::Restore]);
-    // dmail brings the session back: no override, the guard is armed.
-    assert_eq!(g.check(l, dec(), 10 * GB, ON), vec![]);
-    assert_eq!(g.state(l, dec(), 10 * GB), State::Warning);
-    assert_eq!(g.check(l, dec(), 11 * GB, ON), vec![Action::Cut(11 * GB)]);
-}
-
-#[test]
-fn add_to_limit_adds_to_the_total_when_it_is_past_the_limit() {
-    // The count ran past the limit before the cut took effect.
-    let mut l = limits(0, 10 * GB);
-    let mut g = Guard::default();
-    g.check(l, dec(), 10 * GB + 300, ON);
-    g.add_to_limit(&mut l, GB, 10 * GB + 300);
-    assert_eq!(l.limit, 11 * GB + 300);
-    // Without a limit: from the total.
-    let mut l = limits(0, 0);
-    g.add_to_limit(&mut l, GB, 3 * GB);
-    assert_eq!(l.limit, 4 * GB);
-}
-
-#[test]
 fn turn_on_anyway_turns_data_on_and_holds_no_limit_until_the_cycle_ends() {
     let l = limits(0, 10 * GB);
     let mut g = Guard::default();

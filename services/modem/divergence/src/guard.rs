@@ -9,7 +9,7 @@
 //!   until the cycle ends (`overridden`), as "Turn on anyway" does.
 //! - Data comes back on by itself only if the limit took it down: at a new
 //!   cycle, when the limit is raised above the total or removed, and with
-//!   `add_to_limit` or `override_cycle`.
+//!   `override_cycle`.
 //!
 //! Rules and cases from mu300-traffic (MIT, Copyright (c) 2026 dikeckaan).
 
@@ -196,13 +196,6 @@ impl Guard {
         if bytes == 0 || bytes > total {
             self.rearm();
         }
-    }
-
-    /// "Add 1 GB": the limit is `bytes` above the total, or above the old
-    /// limit if that is higher. Re-arms the cut-off.
-    pub fn add_to_limit(&mut self, limits: &mut Limits, bytes: u64, total: u64) {
-        limits.limit = limits.limit.max(total).saturating_add(bytes);
-        self.rearm();
     }
 
     /// "Turn on anyway": no limit until the cycle ends.
