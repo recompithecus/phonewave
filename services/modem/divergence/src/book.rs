@@ -14,7 +14,7 @@
 //!
 //! Rules and cases from mu300-traffic (MIT, Copyright (c) 2026 dikeckaan).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +104,16 @@ struct SimBook {
     limits: Limits,
     #[serde(default)]
     guard: Guard,
+    // Keep dates, not just the last one: moving west can revisit a day.
+    #[serde(default)]
+    passed: BTreeSet<Day>,
+}
+
+/// Traffic since local midnight and the full day's share, if set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Daily {
+    pub used: u64,
+    pub allowance: Option<u64>,
 }
 
 /// One cycle's use.
@@ -258,6 +268,42 @@ impl Book {
         }
     }
 
+    /// Reconstruct midnight from the dated bytes. No midnight snapshot is
+    /// needed, even across a restart or several days without traffic.
+    pub fn daily(&self, sim: &str, now: &Now, zone: &dyn Zone) -> Daily {
+        let Some(book) = self.sims.get(sim).filter(|_| now.trusted()) else {
+            return Daily::default();
+        };
+        let today = zone.day_of(now.wall);
+        let used = book.days.get(&today).copied().unwrap_or_default().total();
+        let limit = book.limits.limit;
+        let allowance =
+            (limit != 0 && self.state(sim, now.wall, zone) != State::Overridden).then(|| {
+                let cycle = Cycle::of(today, book.cycle_day);
+                let before = book.sum(Cycle {
+                    end: today,
+                    ..cycle
+                });
+                let midnight = self.cycle_use(sim, cycle, before).total;
+                let days = (cycle.end.0 - today.0) as u64;
+                limit.saturating_sub(midnight) / days
+            });
+        Daily { used, allowance }
+    }
+
+    /// Reserve today's notice before emitting it. This never changes the guard.
+    pub fn take_day_passed(&mut self, sim: &str, now: &Now, zone: &dyn Zone) -> Option<(u64, u64)> {
+        let daily = self.daily(sim, now, zone);
+        let allowance = daily.allowance?;
+        if daily.used <= allowance {
+            return None;
+        }
+        let book = self.sims.get_mut(sim)?;
+        book.passed
+            .insert(zone.day_of(now.wall))
+            .then_some((allowance, daily.used))
+    }
+
     /// The days of `sim`'s open cycle that had traffic, oldest first.
     /// Pending bytes are on no day yet.
     pub fn days(&self, sim: &str, wall: i64, zone: &dyn Zone) -> Vec<(Day, Bytes)> {
@@ -405,6 +451,7 @@ impl SimBook {
         for _ in 1..KEEP_CYCLES {
             cycle = cycle.before(self.cycle_day);
         }
+        self.passed = self.passed.split_off(&cycle.start);
         self.days = self.days.split_off(&cycle.start);
     }
 }

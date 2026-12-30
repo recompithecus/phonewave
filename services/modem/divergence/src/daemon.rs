@@ -1,7 +1,7 @@
 //! The daemon's loop. While dmail's data session is up it reads the link
 //! every 10 seconds, and more often near the limit (`enforce.rs`); while it
-//! is down nothing wakes it but dmail, a change of setting and the end of
-//! the cycle. After each change it asks the guard. The book is saved every
+//! is down nothing wakes it but dmail, a change of setting and local
+//! midnight. After each change it asks the guard. The book is saved every
 //! 5 minutes while it changes, when the session ends, before a cut-off,
 //! after a change of setting and on stop.
 
@@ -71,7 +71,7 @@ pub async fn run(
                     },
                 ),
                 future::or(
-                    future::or(tick(live, wait), cycle_end(&shared)),
+                    future::or(tick(live, wait), midnight()),
                     future::or(
                         async {
                             let _ = wake.recv().await;
@@ -85,7 +85,7 @@ pub async fn run(
             match event {
                 Event::Dmail(link) => follow(&shared, net, link),
                 Event::Tick => count(&shared, net),
-                Event::Check => {}
+                Event::Check => count(&shared, net),
                 Event::DmailGone | Event::Stop => {
                     count(&shared, net);
                     break;
@@ -142,16 +142,13 @@ async fn cut_late(pending: Option<PendingCut>) -> Event {
     }
     Event::Check
 }
-/// Wakes at the start of the next cycle, to announce it. The timer runs on
-/// the monotonic clock: after a suspend it comes late, but the properties
-/// are read live and right at once.
-async fn cycle_end(shared: &Handle) -> Event {
-    let wait = {
-        let s = lock(shared);
-        let end = s.usage().cycle.end;
-        let end = crate::calendar::Zone::start_of(&SystemZone, end);
-        (end - sysfs::wall_clock()).max(1) as u64
-    };
+/// Publish a new daily share even without a data session. As for the cycle
+/// timer, reads are live if suspend delays the monotonic timer.
+async fn midnight() -> Event {
+    use crate::calendar::Zone;
+    let wall = sysfs::wall_clock();
+    let end = SystemZone.start_of(SystemZone.day_of(wall).next());
+    let wait = (end - wall).max(1) as u64;
     Timer::after(Duration::from_secs(wait)).await;
     Event::Check
 }

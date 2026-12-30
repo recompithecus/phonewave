@@ -3,7 +3,7 @@
 //! times Unix seconds; a cycle runs from `CycleStart` up to `CycleEnd`.
 //!
 //! The warning and the limit are the SIM's: `WarningBytes`, `LimitBytes`,
-//! `State`, their setters, `AddToLimit`, `OverrideCycle` and two signals
+//! `State`, their setters, `AddToLimit`, `OverrideCycle` and signals
 //! for the notifier. The daemon acts on them (`daemon.rs`).
 
 use std::io;
@@ -14,7 +14,7 @@ use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
 
-use crate::book::{Book, CycleUse, KEEP_CYCLES};
+use crate::book::{Book, CycleUse, Daily, KEEP_CYCLES};
 use crate::calendar::{SystemZone, Zone};
 use crate::cycle::CycleDay;
 use crate::dmail::Link;
@@ -58,6 +58,7 @@ struct Snapshot {
     cycle_day: u8,
     used: (u64, u64),
     total: u64,
+    daily: Daily,
     limits: Limits,
     state: &'static str,
 }
@@ -86,6 +87,10 @@ impl Shared {
             .state(&self.link.sim, sysfs::wall_clock(), &SystemZone)
     }
 
+    fn daily(&self) -> Daily {
+        self.book.daily(&self.link.sim, &sysfs::now(), &SystemZone)
+    }
+
     fn snapshot(&self) -> Snapshot {
         let u = self.usage();
         Snapshot {
@@ -96,6 +101,7 @@ impl Shared {
             cycle_day: self.book.cycle_day(&self.link.sim).get(),
             used: (u.counted.rx, u.counted.tx),
             total: u.total,
+            daily: self.daily(),
             limits: self.book.limits(&self.link.sim),
             state: self.state().as_str(),
         }
@@ -124,6 +130,9 @@ struct Changes {
     cycle: bool,
     cycle_day: bool,
     used: bool,
+    day_used: bool,
+    day_allowance: bool,
+    has_day_allowance: bool,
     warning: bool,
     limit: bool,
     state: bool,
@@ -140,6 +149,10 @@ impl Changes {
             cycle: (old.cycle_start, old.cycle_end) != (new.cycle_start, new.cycle_end),
             cycle_day: old.cycle_day != new.cycle_day,
             used: (old.used, old.total) != (new.used, new.total),
+            day_used: old.daily.used != new.daily.used,
+            day_allowance: old.daily.allowance.unwrap_or_default()
+                != new.daily.allowance.unwrap_or_default(),
+            has_day_allowance: old.daily.allowance.is_some() != new.daily.allowance.is_some(),
             warning: old.limits.warning != new.limits.warning,
             limit: old.limits.limit != new.limits.limit,
             state: old.state != new.state,
@@ -280,6 +293,23 @@ impl Usage {
         self.lock().usage().total
     }
 
+    /// Bytes since local midnight, without carrier corrections.
+    #[zbus(property)]
+    fn day_used(&self) -> u64 {
+        self.lock().daily().used
+    }
+
+    /// The full day's share, or zero when HasDayAllowance is false.
+    #[zbus(property)]
+    fn day_allowance(&self) -> u64 {
+        self.lock().daily().allowance.unwrap_or_default()
+    }
+
+    #[zbus(property)]
+    fn has_day_allowance(&self) -> bool {
+        self.lock().daily().allowance.is_some()
+    }
+
     /// Saved for this SIM. Cycles are sums of days, so the open cycle and
     /// the earlier ones are counted from the new day at once.
     async fn set_cycle_day(
@@ -413,6 +443,9 @@ impl Usage {
         .await
     }
 
+    #[zbus(signal)]
+    pub async fn day_passed(e: &SignalEmitter<'_>, allowance: u64, used: u64) -> zbus::Result<()>;
+
     /// The total reached the warning, once per cycle.
     #[zbus(signal)]
     pub async fn warning_reached(e: &SignalEmitter<'_>, used: u64) -> zbus::Result<()>;
@@ -475,6 +508,15 @@ async fn emit(iface: &Usage, e: &SignalEmitter<'_>, c: Changes) -> zbus::Result<
         iface.used_changed(e).await?;
         iface.total_changed(e).await?;
     }
+    if c.day_used {
+        iface.day_used_changed(e).await?;
+    }
+    if c.day_allowance {
+        iface.day_allowance_changed(e).await?;
+    }
+    if c.has_day_allowance {
+        iface.has_day_allowance_changed(e).await?;
+    }
     if c.warning {
         iface.warning_bytes_changed(e).await?;
     }
@@ -485,6 +527,10 @@ async fn emit(iface: &Usage, e: &SignalEmitter<'_>, c: Changes) -> zbus::Result<
         iface.state_changed(e).await?;
     }
     Ok(())
+}
+
+pub async fn day_passed(conn: &Connection, allowance: u64, used: u64) -> zbus::Result<()> {
+    Usage::day_passed(&SignalEmitter::new(conn, PATH)?, allowance, used).await
 }
 
 /// Emits `WarningReached`.
@@ -556,6 +602,7 @@ mod tests {
             cycle_day: 1,
             used: (10, 5),
             total: 15,
+            daily: Daily::default(),
             limits: Limits::default(),
             state: "ok",
         };

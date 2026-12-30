@@ -147,7 +147,7 @@ impl Zone for SystemZone {
             if libc::localtime_r(&t, &mut tm).is_null() {
                 return 0;
             }
-            tm.tm_gmtoff as i64
+            tm.tm_gmtoff
         }
     }
 }

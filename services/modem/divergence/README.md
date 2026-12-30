@@ -20,7 +20,8 @@ carries every PDN, IMS included: summing it with its children counts the
 same bytes twice.
 
 - Every 10 seconds while the session is up, it adds the counters' growth to
-  the SIM's day. While the session is down nothing wakes it: it follows
+  the SIM's day. While the session is down it wakes at local midnight, on
+  settings changes and for dmail. It follows
   dmail's PropertiesChanged and its bus name, and never polls dmail.
 - The first reading of a link is only a base. A new boot or a new ifindex
   (dmail makes a new link at each reconnect) is a new link: all its bytes
@@ -100,6 +101,10 @@ seconds. Changes go out as PropertiesChanged.
 | `CycleDay` | `y` | 1 to 31 |
 | `Used` | `(tt)` | Received, sent this cycle, as counted |
 | `Total` | `t` | This cycle with the carrier's correction: what a limit counts |
+| `DayUsed` | `t` | Today's received and sent bytes, without corrections; 0 until the clock is trusted |
+| `HasDayAllowance` | `b` | False without a limit, while overridden or before the clock is trusted |
+| `DayAllowance` | `t` | The corrected bytes left at local midnight divided by the cycle days left including today, rounded down. Recalculated for a new limit, cycle day or correction. Check `HasDayAllowance` to distinguish zero from no share. |
+| signal `DayPassed(t allowance, t used)` | | Once per SIM and local date when use exceeds the share. Does not turn off data. The date is saved before sending. |
 | `SetCycleDay(y)` | | Saved for this SIM |
 | `CorrectUsed(t)` | | This cycle's total is the carrier's figure |
 | `ListDays()` | `a(xtt)` | The open cycle's days with traffic: start, received, sent |

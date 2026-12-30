@@ -465,3 +465,6 @@ fn each_sim_has_its_own_limit_and_guard() {
     );
     assert_eq!(p.book.limits(SIM).limit, 2600);
 }
+
+#[path = "daily_tests.rs"]
+mod daily;

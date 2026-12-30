@@ -47,15 +47,29 @@ pub fn tick(shared: &Handle) -> Duration {
 
 /// Asks the guard and does what it says.
 pub async fn check(conn: &Connection, shared: &Handle, pending: &mut Option<PendingCut>) {
-    let actions = {
+    let (actions, passed) = {
         let mut s = lock(shared);
         let (sim, data) = (s.link.sim.clone(), s.link.data);
-        let actions = s.book.check(&sim, sysfs::wall_clock(), &SystemZone, data);
+        let now = sysfs::now();
+        let actions = s.book.check(&sim, now.wall, &SystemZone, data);
         if !actions.is_empty() {
             s.dirty = true;
         }
-        actions
+        // Save before sending. If the save fails, skip the notice rather
+        // than sending one that a restart could repeat.
+        let passed = s.book.take_day_passed(&sim, &now, &SystemZone).filter(|_| {
+            s.dirty = true;
+            s.save()
+                .inspect_err(|e| eprintln!("{DAEMON}: saving DayPassed: {e}"))
+                .is_ok()
+        });
+        (actions, passed)
     };
+    if let Some((allowance, used)) = passed
+        && let Err(e) = bus::day_passed(conn, allowance, used).await
+    {
+        eprintln!("{DAEMON}: DayPassed: {e}");
+    }
     for action in actions {
         act(conn, shared, action, pending).await;
     }
