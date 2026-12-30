@@ -134,32 +134,84 @@ impl Service {
     }
 }
 policy_interface! {
-impl Service {
- #[zbus(property)] fn data_saver(&self)->bool {self.policy.data_saver}
- #[zbus(signal)] pub async fn apps_changed(emitter:&SignalEmitter<'_>)->zbus::Result<()>;
- #[zbus(signal)] pub async fn limit_reached(emitter:&SignalEmitter<'_>,app_id:&str)->zbus::Result<()>;
- async fn list_apps(&mut self,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<Vec<Row>>{
- self.refresh(&e,false,false).await.map_err(failure)?;Ok(self.rows())
- }
- async fn set_data_saver(&mut self,enabled:bool,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
- authorize(conn,&header,None).await?;
- if enabled!=self.policy.data_saver {self.policy.data_saver=enabled;self.refresh(&e,true,true).await.map_err(failure)?;self.data_saver_changed(&e).await?;} Ok(())
- }
- async fn set_app(&mut self,app_id:String,mobile:bool,background:u8,limit:u64,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
- authorize(conn,&header,None).await?;
- if app_id.is_empty() || background>2 {return Err(Error::InvalidArgs("Expected app ID and background 0, 1 or 2".into()));}
- self.policy.apps.entry(app_id).or_default().settings=Settings{mobile,background,limit};
- self.refresh(&e,true,true).await.map_err(failure)
- }
- async fn report(&mut self,uid:u32,apps:HashMap<String,String>,visible:Vec<String>,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
- let sender=authorize(conn,&header,Some(uid)).await?;
- if self.reporter.as_ref().is_some_and(|owner|owner!=&sender){return Err(Error::AccessDenied("Another shell is reporting".into()));}
- let apps=filter::resolve(uid,apps,visible).map_err(|e| Error::InvalidArgs(e.to_string()))?;
- let old=self.policy.apps.len();
- self.filter.report(uid,apps).map_err(failure)?;
- for id in self.filter.apps.registered.values(){self.policy.apps.entry(id.clone()).or_default();}
- self.reporter=Some(sender);
- self.refresh(&e,true,old!=self.policy.apps.len()).await.map_err(failure)
- }
-}
+    impl Service {
+        #[zbus(property)]
+        fn data_saver(&self) -> bool {
+            self.policy.data_saver
+        }
+        #[zbus(signal)]
+        pub async fn apps_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+        #[zbus(signal)]
+        pub async fn limit_reached(emitter: &SignalEmitter<'_>, app_id: &str) -> zbus::Result<()>;
+        async fn list_apps(
+            &mut self,
+            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        ) -> fdo::Result<Vec<Row>> {
+            self.refresh(&e, false, false).await.map_err(failure)?;
+            Ok(self.rows())
+        }
+        async fn set_data_saver(
+            &mut self,
+            enabled: bool,
+            #[zbus(header)] header: Header<'_>,
+            #[zbus(connection)] conn: &Connection,
+            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        ) -> fdo::Result<()> {
+            authorize(conn, &header, None).await?;
+            if enabled != self.policy.data_saver {
+                self.policy.data_saver = enabled;
+                self.refresh(&e, true, true).await.map_err(failure)?;
+                self.data_saver_changed(&e).await?;
+            }
+            Ok(())
+        }
+        async fn set_app(
+            &mut self,
+            app_id: String,
+            mobile: bool,
+            background: u8,
+            limit: u64,
+            #[zbus(header)] header: Header<'_>,
+            #[zbus(connection)] conn: &Connection,
+            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        ) -> fdo::Result<()> {
+            authorize(conn, &header, None).await?;
+            if app_id.is_empty() || background > 2 {
+                return Err(Error::InvalidArgs(
+                    "Expected app ID and background 0, 1 or 2".into(),
+                ));
+            }
+            self.policy.apps.entry(app_id).or_default().settings = Settings {
+                mobile,
+                background,
+                limit,
+            };
+            self.refresh(&e, true, true).await.map_err(failure)
+        }
+        async fn report(
+            &mut self,
+            uid: u32,
+            apps: HashMap<String, String>,
+            visible: Vec<String>,
+            #[zbus(header)] header: Header<'_>,
+            #[zbus(connection)] conn: &Connection,
+            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        ) -> fdo::Result<()> {
+            let sender = authorize(conn, &header, Some(uid)).await?;
+            if self.reporter.as_ref().is_some_and(|owner| owner != &sender) {
+                return Err(Error::AccessDenied("Another shell is reporting".into()));
+            }
+            let apps =
+                filter::resolve(uid, apps, visible).map_err(|e| Error::InvalidArgs(e.to_string()))?;
+            let old = self.policy.apps.len();
+            self.filter.report(uid, apps).map_err(failure)?;
+            for id in self.filter.apps.registered.values() {
+                self.policy.apps.entry(id.clone()).or_default();
+            }
+            self.reporter = Some(sender);
+            self.refresh(&e, true, old != self.policy.apps.len())
+                .await
+                .map_err(failure)
+        }
+    }
 }
