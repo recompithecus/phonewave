@@ -488,8 +488,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-io",
+ "async-signal",
  "aya",
  "futures-lite",
+ "libc",
  "serde",
  "serde_json",
  "zbus",

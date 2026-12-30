@@ -20,6 +20,7 @@ pub struct Filter {
     bpf: Ebpf,
     attachment: Option<(u64, Vec<CgroupSkbLink>)>,
     pub apps: Apps,
+    slots: HashMap<String, (u64, [u64; 2])>,
 }
 
 pub fn slice(uid: u32) -> PathBuf {
@@ -63,6 +64,7 @@ impl Filter {
                 bpf,
                 apps: Apps::default(),
                 attachment: None,
+                slots: HashMap::new(),
             },
             ring,
         ))
@@ -73,7 +75,7 @@ impl Filter {
         self.apps = Apps::default();
     }
 
-    pub fn report(&mut self, uid: u32, apps: Apps, policy: &Policy) -> Result<()> {
+    pub fn report(&mut self, uid: u32, apps: Apps) -> Result<()> {
         let dir = File::open(slice(uid))?;
         let slice = dir.metadata()?.ino();
         if self
@@ -92,7 +94,14 @@ impl Filter {
             }
             self.attachment = Some((slice, links));
         }
-        self.replace("gated", &policy.blocked(&apps))?;
+        let mut counts = Map::<_, u64, [u64; 2]>::try_from(self.bpf.map_mut("counts").unwrap())?;
+        for name in apps.registered.values() {
+            if !self.slots.contains_key(name) {
+                let token = self.slots.len() as u64 + 1;
+                counts.insert(token, [0; 2], 0)?;
+                self.slots.insert(name.clone(), (token, [0; 2]));
+            }
+        }
         self.apps = apps;
         Ok(())
     }
@@ -100,8 +109,57 @@ impl Filter {
     pub fn set_links(&mut self, links: &BTreeSet<u32>) -> Result<()> {
         self.replace("metered", links)
     }
-    pub fn set_policy(&mut self, policy: &Policy) -> Result<()> {
-        self.replace("gated", &policy.blocked(&self.apps))
+    pub fn collect(
+        &mut self,
+        policy: &mut Policy,
+        now: &crate::clock::Now,
+        elapsed: u64,
+    ) -> Result<bool> {
+        let counts = Map::<_, u64, [u64; 2]>::try_from(self.bpf.map("counts").unwrap())?;
+        let mut changed = false;
+        for (id, app) in &mut policy.apps {
+            let mut bytes = [0; 2];
+            if let Some((token, last)) = self.slots.get_mut(id) {
+                let [front, total] = counts.get(token, 0)?;
+                let current = [front, total.saturating_sub(front)];
+                for i in 0..2 {
+                    bytes[i] = current[i].saturating_sub(last[i]);
+                }
+                *last = current;
+            }
+            changed |= app.history.record(now, elapsed, bytes);
+        }
+        Ok(changed)
+    }
+    pub fn apply(&mut self, policy: &Policy, cycle: (i64, i64)) -> Result<()> {
+        let mut rules = Map::<_, u64, [u64; 4]>::try_from(self.bpf.map_mut("rules").unwrap())?;
+        for key in rules.keys().collect::<Result<Vec<_>, _>>()? {
+            if !self.apps.registered.contains_key(&key) {
+                rules.remove(&key)?;
+            }
+        }
+        for (&scope, id) in &self.apps.registered {
+            let (token, last) = self.slots[id];
+            let app = &policy.apps[id];
+            let settings = &app.settings;
+            let front = self.apps.foreground == *id;
+            let [f, b] = app.history.counts(cycle);
+            let total = f.saturating_add(b);
+            let stop = settings.stopped(front, policy.data_saver, total);
+            // Absolute threshold in the live counter, including all scopes of this app.
+            let ceiling = if settings.limit == 0 {
+                u64::MAX
+            } else {
+                last[0]
+                    .saturating_add(last[1])
+                    .saturating_add(settings.limit.saturating_sub(total))
+            };
+            let rule = [token, front as u64, stop as u64, ceiling];
+            if rules.get(&scope, 0).ok() != Some(rule) {
+                rules.insert(scope, rule, 0)?;
+            }
+        }
+        Ok(())
     }
     fn replace<K: aya::Pod + Ord>(&mut self, name: &str, wanted: &BTreeSet<K>) -> Result<()> {
         let mut map = Map::<_, K, u8>::try_from(self.bpf.map_mut(name).unwrap())?;

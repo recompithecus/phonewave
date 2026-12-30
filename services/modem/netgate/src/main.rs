@@ -1,6 +1,7 @@
 #[macro_use]
 mod names;
 mod bus;
+mod clock;
 mod daemon;
 mod filter;
 mod links;

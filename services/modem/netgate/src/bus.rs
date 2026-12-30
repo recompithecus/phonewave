@@ -11,7 +11,16 @@ use zbus::{
     object_server::SignalEmitter,
 };
 
+use crate::{clock, policy::Settings};
+use std::time::{Duration, Instant};
+type Row = (String, bool, u8, u64, u64, u64, bool);
 pub struct Service {
+    pub hint: Option<(i64, i64)>,
+    pub cycle: (i64, i64),
+    pub last: u64,
+    pub saved: Instant,
+    pub dirty: bool,
+    pub online: bool,
     pub filter: Filter,
     pub reporter: Option<String>,
     pub policy: Policy,
@@ -45,77 +54,112 @@ async fn authorize(
 }
 
 impl Service {
-    fn save(&mut self, next: Policy) -> fdo::Result<()> {
+    fn save(&mut self) -> anyhow::Result<()> {
         let tmp = self.file.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&next).map_err(failure)?).map_err(failure)?;
-        self.filter.set_policy(&next).map_err(failure)?;
-        if let Err(err) = fs::rename(tmp, &self.file) {
-            self.filter.set_policy(&self.policy).map_err(failure)?;
-            return Err(failure(err));
-        }
-        self.policy = next;
+        let mut f = fs::File::create(&tmp)?;
+        serde_json::to_writer(&mut f, &self.policy)?;
+        f.sync_all()?;
+        fs::rename(tmp, &self.file)?;
+        fs::File::open(self.file.parent().unwrap())?.sync_all()?;
+        self.saved = Instant::now();
+        self.dirty = false;
         Ok(())
     }
-    pub async fn dropped(&mut self, id: u64, emitter: &SignalEmitter<'_>) -> anyhow::Result<()> {
-        if let Some(app) = self.filter.apps.registered.get(&id).cloned()
-            && !self.policy.notified.contains(&app)
-            && self.policy.blocked(&self.filter.apps).contains(&id)
+    fn rows(&self) -> Vec<Row> {
+        self.policy
+            .apps
+            .iter()
+            .map(|(id, a)| {
+                let s = &a.settings;
+                let [f, b] = a.history.counts(self.cycle);
+                let active = self.reporter.is_some()
+                    && self.online
+                    && self.filter.apps.registered.values().any(|v| v == id);
+                let stopped = active
+                    && s.stopped(
+                        *id == self.filter.apps.foreground,
+                        self.policy.data_saver,
+                        f.saturating_add(b),
+                    );
+                (id.clone(), s.mobile, s.background, s.limit, f, b, stopped)
+            })
+            .collect()
+    }
+    pub async fn refresh(
+        &mut self,
+        e: &SignalEmitter<'_>,
+        changed: bool,
+        flush: bool,
+    ) -> anyhow::Result<()> {
+        let now = clock::now();
+        let cycle = now.cycle(self.hint);
+        let counts =
+            self.filter
+                .collect(&mut self.policy, &now, now.uptime.saturating_sub(self.last))?;
+        self.last = now.uptime;
+        let update = changed || counts || self.cycle != cycle;
+        self.cycle = cycle;
+        let mut reached = Vec::new();
+        for (id, app) in &mut self.policy.apps {
+            let [f, b] = app.history.counts(cycle);
+            if app.reached(cycle.0, f.saturating_add(b)) {
+                reached.push(id.clone());
+            }
+        }
+        self.dirty |= counts || !reached.is_empty();
+        if flush
+            || !reached.is_empty()
+            || (self.dirty && self.saved.elapsed() >= Duration::from_secs(300))
         {
-            let mut next = self.policy.clone();
-            next.notified.insert(app.clone());
-            self.save(next)?;
-            Self::background_blocked(emitter, &app).await?;
+            self.save()?;
+        }
+        if update {
+            self.filter.apply(&self.policy, cycle)?;
+        }
+        for id in reached {
+            Self::limit_reached(e, &id).await?;
+        }
+        if update {
+            Self::apps_changed(e).await?;
         }
         Ok(())
     }
-    pub fn disconnect(&mut self, name: &str) {
+    pub async fn disconnect(&mut self, name: &str, e: &SignalEmitter<'_>) -> anyhow::Result<()> {
         if self.reporter.as_deref() == Some(name) {
             self.filter.release();
             self.reporter = None;
+            self.refresh(e, true, true).await?;
         }
+        Ok(())
     }
 }
-
 policy_interface! {
 impl Service {
-    #[zbus(property)]
-    fn data_saver(&self) -> bool { self.policy.data_saver }
-    #[zbus(property)]
-    fn unrestricted(&self) -> Vec<String> { self.policy.unrestricted.iter().cloned().collect() }
-
-    #[zbus(signal)]
-    pub async fn background_blocked(emitter: &SignalEmitter<'_>, app_id: &str) -> zbus::Result<()>;
-
-    async fn set_data_saver(&mut self, enabled: bool, #[zbus(header)] header: Header<'_>, #[zbus(connection)] conn: &Connection, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> fdo::Result<()> {
-        authorize(conn,&header,None).await?;
-        if enabled != self.policy.data_saver {
-            self.save(Policy { data_saver: enabled, ..self.policy.clone() })?;
-            self.data_saver_changed(&emitter).await?;
-        }
-        Ok(())
-    }
-    async fn set_unrestricted(&mut self, app_id: String, allowed: bool, #[zbus(header)] header: Header<'_>, #[zbus(connection)] conn: &Connection, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> fdo::Result<()> {
-        authorize(conn,&header,None).await?;
-        if app_id.is_empty() {return Err(Error::InvalidArgs("Empty app ID".into()));}
-        let mut next = self.policy.clone();
-        next.notified.remove(&app_id);
-        let changed = if allowed {next.unrestricted.insert(app_id)} else {next.unrestricted.remove(&app_id)};
-        if changed {
-            self.save(next)?;
-            self.unrestricted_changed(&emitter).await?;
-        }
-        Ok(())
-    }
-    /// One snapshot from a persistent connection. The UID selects the user's app.slice.
-    async fn report(&mut self, uid:u32, paths: HashMap<String,String>, foreground: String, #[zbus(header)] header: Header<'_>, #[zbus(connection)] conn: &Connection) -> fdo::Result<()> {
-        let sender = authorize(conn,&header,Some(uid)).await?;
-        if self.reporter.as_ref().is_some_and(|owner| owner != &sender) {
-            return Err(Error::AccessDenied("Another shell is reporting".into()));
-        }
-        let apps = filter::resolve(uid,paths,foreground).map_err(|e| Error::InvalidArgs(e.to_string()))?;
-        self.filter.report(uid, apps, &self.policy).map_err(failure)?;
-        self.reporter = Some(sender);
-        Ok(())
-    }
+ #[zbus(property)] fn data_saver(&self)->bool {self.policy.data_saver}
+ #[zbus(signal)] pub async fn apps_changed(emitter:&SignalEmitter<'_>)->zbus::Result<()>;
+ #[zbus(signal)] pub async fn limit_reached(emitter:&SignalEmitter<'_>,app_id:&str)->zbus::Result<()>;
+ async fn list_apps(&mut self,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<Vec<Row>>{
+ self.refresh(&e,false,false).await.map_err(failure)?;Ok(self.rows())
+ }
+ async fn set_data_saver(&mut self,enabled:bool,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
+ authorize(conn,&header,None).await?;
+ if enabled!=self.policy.data_saver {self.policy.data_saver=enabled;self.refresh(&e,true,true).await.map_err(failure)?;self.data_saver_changed(&e).await?;} Ok(())
+ }
+ async fn set_app(&mut self,app_id:String,mobile:bool,background:u8,limit:u64,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
+ authorize(conn,&header,None).await?;
+ if app_id.is_empty() || background>2 {return Err(Error::InvalidArgs("Expected app ID and background 0, 1 or 2".into()));}
+ self.policy.apps.entry(app_id).or_default().settings=Settings{mobile,background,limit};
+ self.refresh(&e,true,true).await.map_err(failure)
+ }
+ async fn report(&mut self,uid:u32,paths:HashMap<String,String>,foreground:String,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
+ let sender=authorize(conn,&header,Some(uid)).await?;
+ if self.reporter.as_ref().is_some_and(|owner|owner!=&sender){return Err(Error::AccessDenied("Another shell is reporting".into()));}
+ let apps=filter::resolve(uid,paths,foreground).map_err(|e| Error::InvalidArgs(e.to_string()))?;
+ let old=self.policy.apps.len();
+ self.filter.report(uid,apps).map_err(failure)?;
+ for id in self.filter.apps.registered.values(){self.policy.apps.entry(id.clone()).or_default();}
+ self.reporter=Some(sender);
+ self.refresh(&e,true,old!=self.policy.apps.len()).await.map_err(failure)
+ }
 }
 }

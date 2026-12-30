@@ -1,56 +1,74 @@
-use crate::{bus::Service, filter::Filter, links, names::*};
+use crate::{bus::Service, clock, filter::Filter, links, names::*};
 use anyhow::{Result, bail};
+use async_signal::{Signal, Signals};
 use futures_lite::{StreamExt, future};
 use std::{
     env, fs,
     os::fd::{AsRawFd, BorrowedFd},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 use zbus::{Connection, MatchRule, MessageStream, fdo::DBusProxy, message::Type};
 
-async fn watch_links(api: &Connection, conn: &Connection, path: &'static str) -> Result<()> {
+async fn changes(conn: &Connection, path: &'static str) -> Result<MessageStream> {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .path_namespace(path)?
         .build();
-    let mut signals = MessageStream::for_match_rule(rule, conn, Some(128)).await?;
-    let interface = api.object_server().interface::<_, Service>(PATH).await?;
-    loop {
-        let indices = links::read(conn).await;
-        interface.get_mut().await.filter.set_links(&indices)?;
-        loop {
-            let Some(msg) = signals.next().await else {
-                bail!("system bus disconnected")
-            };
-            let msg = msg?;
-            let header = msg.header();
-            match header.member().map(|s| s.as_str()) {
-                Some("DeviceAdded" | "DeviceRemoved") => break,
-                Some("PropertiesChanged") => {
-                    use std::collections::HashMap;
-                    let (iface, values, invalid): (
-                        String,
-                        HashMap<String, zbus::zvariant::OwnedValue>,
-                        Vec<String>,
-                    ) = msg.body().deserialize()?;
-                    if matches!(
-                        iface.as_str(),
-                        "org.dmail.Data1" | "org.freedesktop.NetworkManager.Device"
-                    ) && values.keys().chain(invalid.iter()).any(|k| {
-                        matches!(
-                            k.as_str(),
-                            "Interface" | "IpInterface" | "Metered" | "State"
-                        )
-                    }) {
-                        break;
-                    }
+    Ok(MessageStream::for_match_rule(rule, conn, Some(128)).await?)
+}
+async fn changed(stream: &mut MessageStream) -> Result<Event> {
+    while let Some(msg) = stream.next().await {
+        let msg = msg?;
+        let h = msg.header();
+        match h.member().map(|s| s.as_str()) {
+            Some("DeviceAdded" | "DeviceRemoved") => return Ok(Event::Links),
+            Some("PropertiesChanged") => {
+                let Ok((iface, values, invalid)) = msg.body().deserialize::<(
+                    String,
+                    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<String>,
+                )>() else {
+                    continue;
+                };
+                if matches!(
+                    iface.as_str(),
+                    "org.dmail.Data1"
+                        | "org.freedesktop.NetworkManager.Device"
+                        | "org.divergence.Usage1"
+                ) && values.keys().chain(invalid.iter()).any(|k| {
+                    matches!(
+                        k.as_str(),
+                        "Interface"
+                            | "IpInterface"
+                            | "Metered"
+                            | "State"
+                            | "CycleStart"
+                            | "CycleEnd"
+                    )
+                }) {
+                    return Ok(Event::Links);
                 }
-                _ => (),
             }
+            _ => (),
         }
     }
+    bail!("bus disconnected")
 }
-
+enum Event {
+    Links,
+    Tick,
+    Stop,
+    Gone(String),
+}
+async fn wait(until: Option<Instant>) -> Result<Event> {
+    if let Some(t) = until {
+        async_io::Timer::at(t).await;
+        Ok(Event::Tick)
+    } else {
+        future::pending().await
+    }
+}
 pub async fn run(conn: Connection, network: Connection) -> Result<()> {
     let file = env::var_os("STATE_DIRECTORY")
         .map(PathBuf::from)
@@ -62,12 +80,19 @@ pub async fn run(conn: Connection, network: Connection) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     let (mut filter, mut ring) = Filter::load()?;
-    // SAFETY: ring owns this fd through the duplication.
+    // SAFETY: ring owns the descriptor until after duplication.
     let fd = unsafe { BorrowedFd::borrow_raw(ring.as_raw_fd()) }.try_clone_to_owned()?;
     let drops = async_io::Async::new(fd)?;
+    let mut stop = Signals::new([Signal::Term, Signal::Int])?;
     let dbus = DBusProxy::new(&conn).await?;
     let mut owners = dbus.receive_name_owner_changed().await?;
-    filter.set_links(&links::read(&network).await)?;
+    let mut nm = changes(&network, "/org/freedesktop/NetworkManager").await?;
+    let mut dmail = changes(&network, "/org/dmail").await?;
+    let mut usage = changes(&network, "/org/divergence").await?;
+    let indices = links::read(&network).await;
+    filter.set_links(&indices)?;
+    let hint = links::cycle(&network).await;
+    let now = clock::now();
     conn.object_server()
         .at(
             PATH,
@@ -76,43 +101,80 @@ pub async fn run(conn: Connection, network: Connection) -> Result<()> {
                 reporter: None,
                 policy,
                 file,
+                hint,
+                cycle: now.cycle(hint),
+                last: now.uptime,
+                saved: Instant::now(),
+                dirty: false,
+                online: !indices.is_empty(),
             },
         )
         .await?;
     let interface = conn.object_server().interface::<_, Service>(PATH).await?;
+    let emitter = interface.signal_emitter();
     conn.request_name(BUS_NAME).await?;
-    let sessions = async {
-        while let Some(signal) = owners.next().await {
-            let args = signal.args()?;
-            let name = args.name().as_str();
-            if matches!(name, links::NM | links::DMAIL) {
-                let indices = links::read(&network).await;
-                interface.get_mut().await.filter.set_links(&indices)?;
-            } else if args.new_owner().is_none() {
-                interface.get_mut().await.disconnect(name);
+    let mut next = Instant::now();
+    loop {
+        let until = interface.get().await.online.then_some(next);
+        let owner = async {
+            while let Some(signal) = owners.next().await {
+                let args = signal.args()?;
+                let name = args.name().as_str();
+                if matches!(name, links::NM | links::DMAIL | links::USAGE) {
+                    return Ok(Event::Links);
+                }
+                if args.new_owner().is_none()
+                    && interface.get().await.reporter.as_deref() == Some(name)
+                {
+                    return Ok(Event::Gone(name.into()));
+                }
             }
-        }
-        bail!("system bus disconnected")
-    };
-    let notifications = async {
-        loop {
+            bail!("bus disconnected")
+        };
+        let shutdown = async {
+            stop.next().await;
+            Ok(Event::Stop)
+        };
+        let limit = async {
             drops.readable().await?;
-            while let Some(item) = ring.next() {
-                let id = u64::from_ne_bytes((*item).try_into()?);
-                interface
-                    .get_mut()
-                    .await
-                    .dropped(id, interface.signal_emitter())
-                    .await?;
+            while ring.next().is_some() {}
+            Ok(Event::Tick)
+        };
+        let event = future::or(
+            future::or(shutdown, owner),
+            future::or(
+                future::or(wait(until), limit),
+                future::or(
+                    changed(&mut nm),
+                    future::or(changed(&mut dmail), changed(&mut usage)),
+                ),
+            ),
+        )
+        .await?;
+        match event {
+            Event::Gone(name) => interface.get_mut().await.disconnect(&name, emitter).await?,
+            Event::Links => {
+                let indices = links::read(&network).await;
+                let hint = links::cycle(&network).await;
+                let mut s = interface.get_mut().await;
+                let ended = s.online && indices.is_empty();
+                s.filter.set_links(&indices)?;
+                s.hint = hint;
+                s.online = !indices.is_empty();
+                s.refresh(emitter, true, ended).await?;
+            }
+            Event::Stop => {
+                let mut s = interface.get_mut().await;
+                s.filter.release();
+                s.refresh(emitter, false, true).await?;
+                return Ok(());
+            }
+            Event::Tick => {
+                let mut s = interface.get_mut().await;
+                s.refresh(emitter, false, false).await?;
+                let secs = (s.cycle.1 - clock::wall_clock()).clamp(1, 10);
+                next = Instant::now() + Duration::from_secs(secs as u64);
             }
         }
-    };
-    future::race(
-        future::race(sessions, notifications),
-        future::race(
-            watch_links(&conn, &network, "/org/dmail"),
-            watch_links(&conn, &network, "/org/freedesktop/NetworkManager"),
-        ),
-    )
-    .await
+    }
 }
