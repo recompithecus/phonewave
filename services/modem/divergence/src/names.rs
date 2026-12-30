@@ -1,8 +1,4 @@
-//! The service's names, in one place. The name `divergence` is not settled:
-//! to rename it, change these, the two literals zbus needs in `bus.rs`
-//! (`interface(name)` and the error prefix) and the files in `packaging/`.
-//! `git grep -n divergence` lists them all; the tests in `bus.rs` fail when
-//! one of them is left behind.
+//! The service's D-Bus names, polkit action and state directory.
 
 /// The well-known name on the system bus.
 pub const BUS_NAME: &str = "org.divergence";

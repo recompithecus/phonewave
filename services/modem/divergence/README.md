@@ -4,8 +4,7 @@ Counts mobile data per SIM and billing cycle, and serves the count on the
 system bus as `org.divergence.Usage1`. It counts the link of dmail's data
 session, so it runs where dmail runs.
 
-Named after the divergence meter in Steins;Gate. The name is not settled:
-[`src/names.rs`](src/names.rs) says how to change it.
+Named after the divergence meter in Steins;Gate.
 
 Status: counting, and the warning and the cut-off at the limit. It never
 notifies: a session notifier reads its signals and `State`.
