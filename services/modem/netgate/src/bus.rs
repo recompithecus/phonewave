@@ -77,7 +77,7 @@ impl Service {
                     && self.filter.apps.registered.values().any(|v| v == id);
                 let stopped = active
                     && s.stopped(
-                        *id == self.filter.apps.foreground,
+                        self.filter.apps.visible.contains(id),
                         self.policy.data_saver,
                         f.saturating_add(b),
                     );
@@ -151,10 +151,10 @@ impl Service {
  self.policy.apps.entry(app_id).or_default().settings=Settings{mobile,background,limit};
  self.refresh(&e,true,true).await.map_err(failure)
  }
- async fn report(&mut self,uid:u32,paths:HashMap<String,String>,foreground:String,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
+ async fn report(&mut self,uid:u32,apps:HashMap<String,String>,visible:Vec<String>,#[zbus(header)] header:Header<'_>,#[zbus(connection)] conn:&Connection,#[zbus(signal_emitter)] e:SignalEmitter<'_>)->fdo::Result<()> {
  let sender=authorize(conn,&header,Some(uid)).await?;
  if self.reporter.as_ref().is_some_and(|owner|owner!=&sender){return Err(Error::AccessDenied("Another shell is reporting".into()));}
- let apps=filter::resolve(uid,paths,foreground).map_err(|e| Error::InvalidArgs(e.to_string()))?;
+ let apps=filter::resolve(uid,apps,visible).map_err(|e| Error::InvalidArgs(e.to_string()))?;
  let old=self.policy.apps.len();
  self.filter.report(uid,apps).map_err(failure)?;
  for id in self.filter.apps.registered.values(){self.policy.apps.entry(id.clone()).or_default();}

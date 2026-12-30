@@ -1,6 +1,6 @@
 use crate::clock::History;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Policy {
@@ -11,7 +11,7 @@ pub struct Policy {
 #[derive(Default)]
 pub struct Apps {
     pub registered: HashMap<u64, String>,
-    pub foreground: String,
+    pub visible: HashSet<String>,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct App {

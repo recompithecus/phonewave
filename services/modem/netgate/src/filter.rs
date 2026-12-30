@@ -27,7 +27,7 @@ pub fn slice(uid: u32) -> PathBuf {
     format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice").into()
 }
 
-pub fn resolve(uid: u32, paths: HashMap<String, String>, foreground: String) -> Result<Apps> {
+pub fn resolve(uid: u32, paths: HashMap<String, String>, visible: Vec<String>) -> Result<Apps> {
     ensure!(paths.len() <= 4096, "too many scopes");
     let mut registered = HashMap::new();
     let root = slice(uid);
@@ -44,7 +44,7 @@ pub fn resolve(uid: u32, paths: HashMap<String, String>, foreground: String) -> 
     }
     Ok(Apps {
         registered,
-        foreground,
+        visible: visible.into_iter().collect(),
     })
 }
 
@@ -142,7 +142,7 @@ impl Filter {
             let (token, last) = self.slots[id];
             let app = &policy.apps[id];
             let settings = &app.settings;
-            let front = self.apps.foreground == *id;
+            let front = self.apps.visible.contains(id);
             let [f, b] = app.history.counts(cycle);
             let total = f.saturating_add(b);
             let stop = settings.stopped(front, policy.data_saver, total);
@@ -171,5 +171,26 @@ impl Filter {
             map.insert(*key, 0, 0)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Settings;
+
+    #[test]
+    fn split_view_keeps_both_apps_in_front_with_limits() {
+        let apps = resolve(1000, HashMap::new(), vec!["mail".into(), "chat".into()]).unwrap();
+        let settings = Settings {
+            limit: 100,
+            ..Settings::default()
+        };
+        for id in ["mail", "chat"] {
+            let front = apps.visible.contains(id);
+            assert!(!settings.stopped(front, true, 99));
+            assert!(settings.stopped(front, true, 100));
+        }
+        assert!(settings.stopped(apps.visible.contains("news"), true, 0));
     }
 }
