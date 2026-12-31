@@ -112,6 +112,14 @@ def send(fd, kind, code, tx, payload):
         write(fd, b'')
 
 
+def disconnected():
+    # PID 1 owns termination. Do not race its SIGTERM with Python teardown
+    # after DISABLE, UNBIND or ESHUTDOWN. Never serve a second connection.
+    print("PTP endpoint shutdown", flush=True)
+    while True:
+        signal.pause()  # The launcher alarm still bounds the wait.
+
+
 def stop(*_):
     raise SystemExit(0)
 
@@ -133,7 +141,7 @@ def serve():
             if kind == 2:
                 active = True
             if kind in (1, 3) and active:
-                return
+                return disconnected()
             if kind == 4:
                 if event[1] == 0x67:
                     write(ep, pack('<HH', 4, OK))
@@ -154,5 +162,4 @@ def serve():
         except OSError as error:
             if error.errno != errno.ESHUTDOWN:
                 raise
-            print('PTP endpoint shutdown', flush=True)
-            return
+            return disconnected()
