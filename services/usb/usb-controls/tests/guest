@@ -55,14 +55,14 @@ mkdir -p "$root$stdlib"
 source=$(nix eval --raw "${args[@]}" --apply 'xs: (builtins.elemAt xs 10).src.outPath')
 install -m644 "$source/tests/mtp_host.py" guest-publication.py "$root/"
 install -m644 ../mtp_config.py guest-launch.py guest-inspect.py "$root/"
-install -m644 ../local_service.py guest-lease guest-service guest-service.py "$root/"
+install -m644 ../local_service.py guest-lease guest-service guest-service.py guest-midi guest-midi.py "$root/"
 install -m644 ../lifecycle.sh guest-backend "$root/"
 install -m644 guest-mtp "$root/guest-mtp"
 install -m755 guest-init "$root/init"
 touch "$root/usb-test-initramfs"
 python3 guest-files.py "$modules" "$root"
 (cd "$root" && find . -print0 | cpio -o --null -H newc --owner=0:0) > "$work/initrd"
-timeout 190 "$qemu/bin/qemu-system-x86_64" -accel tcg -cpu max -m 512 -nodefaults \
+timeout 240 "$qemu/bin/qemu-system-x86_64" -accel tcg -cpu max -m 512 -nodefaults \
     -no-user-config -display none -serial stdio -monitor none -nic none -no-reboot \
     -kernel "$kernel/bzImage" -initrd "$work/initrd" \
     -append 'console=ttyS0 panic=1 quiet usb_dummy_test' | tee "$work/serial"

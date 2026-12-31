@@ -102,10 +102,14 @@ change disable keyboard trackpad gamepad
 mtp_roundtrip 0
 . /guest-lease
 . /guest-service
+. /guest-midi
 service_check TERM 0
 service_check KILL 137
 lease_check expiry
 lease_check disconnect
+midi_check listener 137 1
+midi_check expiry 0 2
+midi_check disconnect 0 2
 rmdir configs/c.1
 cd ..
 rmdir test

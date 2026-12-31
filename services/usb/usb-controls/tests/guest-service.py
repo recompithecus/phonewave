@@ -3,7 +3,7 @@ import os
 import socket
 import sys
 
-from local_service import serve
+from local_service import CAPABILITIES, serve
 
 RUNTIME = '/run/usb-test'
 
@@ -21,7 +21,7 @@ def drop(uid):
 
 if sys.argv[1] == 'serve':
     drop(65534)
-    serve(RUNTIME, relay)
+    serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi',))
 else:
     _, mode, packet, expected = sys.argv
     if mode != 'root':

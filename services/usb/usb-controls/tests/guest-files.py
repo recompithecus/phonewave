@@ -32,7 +32,7 @@ def modules(source, target):
         loaded.add(path)
 
     for name in ['configfs', 'dummy_hcd', 'libcomposite', 'usb_f_mass_storage',
-                 'usb_f_fs', 'usb_f_hid', 'sd_mod', 'usb-storage', 'usbhid', 'hid-generic', 'evdev']:
+                 'usb_f_fs', 'usb_f_midi', 'usb_f_hid', 'sd_mod', 'usb-storage', 'usbhid', 'hid-generic', 'evdev']:
         if name in by_name:
             collect(by_name[name])
 

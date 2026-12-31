@@ -6,12 +6,12 @@ import stat
 import struct
 
 CAPABILITIES = ('disk', 'keyboard', 'trackpad', 'gamepad', 'mtp')
-REQUESTS = {f'{verb} {name}'.encode(): (verb, name)
-            for verb in ('enable', 'disable') for name in CAPABILITIES}
-REQUESTS[b'status'] = ('status', '')
 
 
-def serve(directory, dispatch):
+def serve(directory, dispatch, *, capabilities=CAPABILITIES):
+    requests = {f'{verb} {name}'.encode(): (verb, name)
+                for verb in ('enable', 'disable') for name in capabilities}
+    requests[b'status'] = ('status', '')
     uid = os.geteuid()
     info = os.lstat(directory)
     if uid == 0 or info.st_uid != uid or info.st_mode != (stat.S_IFDIR | 0o700):
@@ -41,7 +41,7 @@ def serve(directory, dispatch):
                     try:
                         credentials = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
                         _, caller, _ = struct.unpack('iII', credentials)
-                        request = REQUESTS.get(peer.recv(64))
+                        request = requests.get(peer.recv(64))
                         if caller != uid:
                             reply = 'denied'
                         elif request is None:

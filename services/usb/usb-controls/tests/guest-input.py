@@ -31,11 +31,11 @@ def check(profile, body):
 
 log = Path(sys.argv[1]).read_text()
 rows = re.findall(r'^INPUT (\w+) (\d+) (.*?)^END-INPUT$', log, re.M | re.S)
-expected = [(name, str(index + offset)) for offset in (1, 1, 1, 1, 1, 1, 1, 0)
+expected = [(name, str(index + offset)) for offset in (1, 1, 1, 1, 1, 1, 1, 0, 1, 1)
             for index, name in enumerate(('keyboard', 'trackpad', 'gamepad'))]
 if [(name, index) for name, index, _ in rows] != expected:
     sys.exit('missing or unexpected HID interfaces')
 for name, index, body in rows:
     if not check(name, body):
         sys.exit(f'unexpected {name} classification or capabilities on interface {index}')
-print('PASS: evdev capability checks and input_id observations before, during and after MTP, then without disk')
+print('PASS: evdev capability checks and input_id observations before, during and after MTP, then without disk and across MIDI removal')

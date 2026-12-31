@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory() as directory:
         if control.stat().st_mode & 0o777 != 0o600:
             raise AssertionError('unexpected socket mode')
         request(control, b'status', b'ok off')
+        request(control, b'enable midi', b'invalid')
+        request(control, b'disable midi', b'invalid')
         request(control, b'enable disk /etc/passwd', b'invalid')
         request(control, b'enable disk', b'ok disk')
         request(control, b'enable mtp', b'ok disk,mtp')

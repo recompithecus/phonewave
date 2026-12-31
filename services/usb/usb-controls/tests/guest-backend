@@ -23,6 +23,7 @@ function_name() {
     case $1 in
         disk) echo mass_storage.disk ;;
         keyboard|trackpad|gamepad) echo "hid.$1" ;;
+        midi) echo midi.trial ;;
         mtp) echo ffs.mtp ;;
         *) return 1 ;;
     esac
@@ -33,6 +34,10 @@ write_function() {
     case $1 in
         disk) for attr in ro file; do
             cat /disk/$attr > "functions/$2/lun.0/$attr" || return 1
+        done ;;
+        midi) for attr in in_ports out_ports; do
+            echo 1 > "functions/$2/$attr" || return 1
+            [ "$(cat "functions/$2/$attr")" = 1 ] || return 1
         done ;;
         mtp) : ;;
         *) for attr in /"$1"/*; do

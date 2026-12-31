@@ -38,7 +38,7 @@ retire_export() {
 revoke_session() {
     local name fn reason=$1 old=$lease_host
     set --
-    for name in mtp disk keyboard trackpad gamepad; do
+    for name in mtp midi disk keyboard trackpad gamepad; do
         fn=$(function_name "$name")
         if [ -L "configs/c.1/$fn" ]; then set -- "$@" "$name"; fi
     done
@@ -81,6 +81,11 @@ lease_client() {
         [ "$(cat "$host/devnum")" != "$original" ]
         [ "$(cat /sys/bus/usb/devices/1-1:1.1/interface)" = MTP ]
         storage
+        original=$(cat "$host/devnum")
+        request owner 'enable midi' failed
+        request owner 'disable midi' failed
+        request owner status 'ok disk,mtp'
+        [ "$(cat "$host/devnum")" = "$original" ]
         echo 'PASS planned reconfiguration: disk still accessible alongside MTP'
     else
         request owner 'enable mtp' 'ok mtp'

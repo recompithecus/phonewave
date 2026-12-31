@@ -64,3 +64,9 @@ see `adapters/COPYING`. The trial changes upload publication, cancellation
 and download completion. The test build also instruments a separate copy
 and its simulated endpoints for fault injection. It does not ship those
 instrumented binaries.
+
+The guest socket also accepts `enable midi` and `disable midi`. The fixture
+socket does not. The guest checks MIDI 1.0 descriptors on the dummy host
+without sending MIDI data. It tests removal alongside disk and HID, and
+revokes access on a test deadline, virtual disconnect or listener death.
+The owner rejects both MIDI requests during an MTP grant.
