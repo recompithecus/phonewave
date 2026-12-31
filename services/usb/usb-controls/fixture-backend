@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# No UDC, mount or responder operations in a file fixture. Each adapter
+# still validates the fixture independently, including on direct invocation.
+set -eu
+base=${0%/*}
+root=$2
+case $4 in disk|hid|transfer) ;; *) exit 1 ;; esac
+adapter=$base/adapters/$4
+. "$base/lifecycle.sh"
+case $3:$4 in
+    disk:disk) fn=mass_storage.disk ;;
+    keyboard:hid|trackpad:hid|gamepad:hid) fn=hid.$3 ;;
+    mtp:transfer) fn=ffs.mtp ;;
+    *) exit 1 ;;
+esac
+target=$3
+allowed() { [ "$1" = "$target" ]; }
+base_ok() { :; } # no bindable base; adapters validate under the CLI lock
+absent() { [ ! -e "$root/functions/$fn" ] && [ ! -L "$root/configs/c.1/$fn" ]; }
+present() { [ -d "$root/functions/$fn" ] && [ -L "$root/configs/c.1/$fn" ]; }
+prepare() { "$adapter" prepare "$root" "$1"; }
+remove() { "$adapter" remove "$root" "$1"; }
+disconnect() { :; }
+connect() { :; }
+mount_ffs() { :; }
+unmount_ffs() { :; }
+start_responder() { :; }
+endpoints_ready() { :; }
+change "$1" "$3"

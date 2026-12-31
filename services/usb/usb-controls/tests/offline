@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Combined unprivileged check. All writes belong to disposable fixtures."""
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import resource
+import signal
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parents[1]
+subprocess.run(["sh", HERE / "tests/status"], check=True, timeout=5)
+subprocess.run([HERE / "tests/rollback"], check=True, timeout=5)
+NAMES = {'disk': 'mass_storage.disk', 'keyboard': 'hid.keyboard',
+         'trackpad': 'hid.trackpad', 'gamepad': 'hid.gamepad', 'mtp': 'ffs.mtp'}
+
+
+def check(ok, message):
+    if not ok:
+        raise AssertionError(message)
+
+
+def snapshot(root):
+    def content(path):
+        if path.is_symlink():
+            return path.readlink()
+        return None if path.is_dir() else path.read_bytes()
+    return {p.relative_to(root): content(p) for p in root.rglob('*')}
+
+
+def fail_file_write():
+    # Let ro succeed, then force a short write on the backing path.
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (2, 2))
+
+
+def combined(tmp):
+    root = tmp / 'gadget'
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    marker = root / '.usb-controls-fixture'
+    marker.touch()
+    udc = root / 'UDC'
+    udc.touch()
+    functions = root / 'functions'
+    config = root / 'configs/c.1'
+    config.mkdir(parents=True)
+    (functions / 'rndis.usb0').mkdir(parents=True)
+    (config / 'rndis.usb0').symlink_to('../../functions/rndis.usb0')
+    export = tmp / 'export'
+    export.mkdir(mode=0o700)
+    image = tmp / 'disk.img'
+    image.write_bytes(bytes(4096))
+    image.chmod(0o400)
+    env = dict(os.environ, USB_CONTROLS_OFFLINE='1', USB_CONTROLS_IMAGE=str(image),
+               USB_CONTROLS_EXPORT=str(export), PYTHONDONTWRITEBYTECODE='1')
+    initial = snapshot(root)
+
+    def request(action, capability, reject=False, before_exec=None, **changes):
+        before = snapshot(root) if reject else None
+        result = subprocess.run([HERE / 'usb-controls', action, root, capability],
+                                env={**env, **changes}, capture_output=True, timeout=8,
+                                preexec_fn=before_exec)
+        check((result.returncode != 0) == reject, (action, capability, result.stderr))
+        if reject:
+            check(snapshot(root) == before, f'{capability} failed and changed fixture')
+
+    def refused(**kwargs):
+        request('enable', 'disk', reject=True, **kwargs)
+
+    refused(USB_CONTROLS_OFFLINE='0')
+    marker.unlink()
+    refused()
+    marker.touch()
+    root.chmod(0o755)
+    refused()
+    root.chmod(0o700)
+    udc.write_text('occupied\n')
+    refused()
+    udc.unlink()
+    outside = tmp / 'empty'
+    outside.touch()
+    udc.symlink_to(outside)
+    refused()
+    udc.unlink()
+    udc.touch()
+    escape = config / 'foreign'
+    escape.symlink_to(export)
+    refused()
+    escape.unlink()
+    image.chmod(0o600)
+    refused()
+    image.chmod(0o400)
+    alias = tmp / 'alias'
+    alias.symlink_to(image)
+    refused(USB_CONTROLS_IMAGE=str(alias))
+    refused(before_exec=fail_file_write)
+    request('enable', 'serial', reject=True)
+
+    with ThreadPoolExecutor(max_workers=3) as clients:
+        futures = [clients.submit(request, 'enable', cap) for cap in NAMES]
+        for future in futures:
+            future.result()
+    for name in NAMES.values():
+        check((config / name).resolve(strict=True) == functions / name, name)
+    lun = functions / NAMES['disk'] / 'lun.0'
+    check((lun / 'ro').read_text() == '1\n', 'disk not read-only')
+    check((lun / 'file').read_text() == f'{image}\n', 'wrong image')
+    request('enable', 'disk')
+    request('enable', 'ptp', reject=True)
+    request('disable', 'mtp')
+    # A partial MTP write must not disturb the existing disk and HID links.
+    request('enable', 'mtp', reject=True, before_exec=fail_file_write)
+    request('enable', 'mtp')
+    print('PASS CLI: failed MTP staging preserved other functions; retry succeeded')
+    sample = export / "example.txt"
+    sample.write_bytes(b"synthetic fixture")
+    remaining = set(NAMES.values())
+    for cap, name in NAMES.items():
+        request('disable', cap)
+        remaining.remove(name)
+        check(not os.path.lexists(config / name) and not (functions / name).exists(), name)
+        for other in remaining | {'rndis.usb0'}:
+            check((config / other).resolve(strict=True) == functions / other, other)
+    request('disable', 'disk')
+    check(snapshot(root) == initial, 'fixture not restored')
+    check(image.read_bytes() == bytes(4096), 'disk image changed')
+    check(sample.read_bytes() == b"synthetic fixture", "export changed")
+
+
+os.umask(0o077)
+os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+for adapter in ('hid', 'transfer'):
+    subprocess.run([HERE / 'tests' / adapter], cwd=HERE, check=True, timeout=20)
+with tempfile.TemporaryDirectory() as directory:
+    combined(Path(directory).resolve())
+print('PASS: offline fixture guards, independent changes, failure cleanup and removal')

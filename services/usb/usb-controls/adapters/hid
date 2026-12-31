@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Stage HID attributes in a private offline fixture. Never open a HID device."""
+
+import argparse
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from attributes import PROFILES, hid_attributes
+
+
+def owned_function(directory, expected):
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or set(os.listdir(directory)) != expected.keys():
+        raise ValueError(f'unexpected function: {directory}')
+    for key, value in expected.items():
+        path = directory / key
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_size != len(value) or path.read_bytes() != value):
+            raise ValueError(f'unexpected attribute: {path}')
+    return True
+
+
+def stage(root, capability, action):
+    name = f'hid.{capability}'
+    directory = root / 'functions' / name
+    link = root / 'configs' / 'c.1' / name
+    target = f'../../functions/{name}'
+    expected = hid_attributes(capability)
+    present = owned_function(directory, expected)
+    linked = os.path.lexists(link)
+    if linked and (not link.is_symlink() or os.readlink(link) != target):
+        raise ValueError(f'unexpected configuration link: {link}')
+
+    if action == 'remove':
+        if linked:
+            link.unlink()
+        if present:
+            for key in expected:
+                (directory / key).unlink()
+            directory.rmdir()
+        return
+
+    if present:
+        if not linked:
+            link.symlink_to(target)
+        return
+    if linked:
+        raise ValueError(f'dangling configuration link: {link}')
+
+    # Publish the link last. On failure discard only files we created.
+    directory.mkdir(mode=0o700)
+    created = []
+    try:
+        for key, value in expected.items():
+            path = directory / key
+            with path.open('xb') as out:
+                created.append(path)
+                out.write(value)
+        link.symlink_to(target)
+    except OSError:
+        for path in created:
+            path.unlink()
+        directory.rmdir()
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('prepare', 'remove'))
+    parser.add_argument('gadget')
+    parser.add_argument('capability', choices=PROFILES)
+    args = parser.parse_args()
+    validator = Path(__file__).resolve().parents[1] / 'validate-fixture'
+    try:
+        subprocess.run([validator, args.gadget], check=True)
+        stage(Path(args.gadget), args.capability, args.action)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f'hid: {error}')
+
+
+if __name__ == '__main__':
+    main()
