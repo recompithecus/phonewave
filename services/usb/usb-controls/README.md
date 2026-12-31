@@ -83,23 +83,27 @@ pinned libgphoto2 inside the guest to import them. Neither library ships
 in the fixture. The responder implements only the read operations needed
 for this synthetic album, not a general camera service.
 
-## Reverse networking in a disposable VM
+## USB SSH and reverse networking in a disposable VM
 
 From this directory on x86-64 Linux with KVM, run:
 
 ```sh
 timeout 60 nix build --dry-run --no-link --impure -f tests/network
-timeout 180 nix build -L --no-link --print-out-paths --impure -f tests/network
+timeout 240 nix build -L --no-link --print-out-paths --impure -f tests/network
 ```
 
 The NixOS test starts a phone VM without a network adapter. It creates
 virtual Ethernet pairs, network namespaces and temporary SSH keys inside
-the VM. It checks explicit enable and disable, listener death, expiry
-under polling and persistent firewall failure. Carrier loss alone cannot
-release isolation. The result contains `cases.json`.
+the VM. The SSH scenario keeps blanket USB trust, global SSH acceptance
+and an established-flow accept rule in place. It checks both IP families,
+key authentication, queued traffic, fresh sessions and revocation after
+explicit disable, expiry, listener death and simulated disconnect.
 
-This tests the guest owner, not a USB gadget, physical cable or real VPN.
-`tests/network/pins` verifies the four control files from Phonewave
-`b7a15fbeab2f14b887d3932c86e771771e52831a` before the test runs.
+The reverse scenario checks explicit enable and disable, listener death,
+expiry under polling and persistent firewall failure. Carrier loss alone
+cannot release isolation. The result contains `cases.json`.
+
+This tests the shared guest owner, not a USB gadget, physical cable or
+real VPN. `tests/network/pins` verifies the guest controls before use.
 The network test adapts Simon W. Jackson's isolated USB networking trial
 `f9cf7b563e4484cdccb26259d4f1a4b4bd88ee0a` under this directory's MIT license.

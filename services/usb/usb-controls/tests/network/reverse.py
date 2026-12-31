@@ -297,6 +297,13 @@ def exercise():
 
 
 try:
+    # Block USB SSH before the test interface exists, until the adapter installs
+    # its closed gate. The reverse trial restores its own baseline afterwards.
+    cmd('nft', '-f', '-', data='''table inet usb_ssh {
+        chain bootstrap { type filter hook input priority -310; policy accept;
+            iifname "usb0" tcp dport 22 drop
+        }
+    }''')
     topology()
     policy()
     (root/'synthetic-topology').touch(exist_ok=False)
@@ -307,8 +314,14 @@ try:
     wireless=start(sys.executable,'-c',CLIENT,'192.0.2.2')
     addr=lease('initial')
     cmd(*pc,'ip','addr','add',addr+'/24','dev','end')
-    ssh_check('baseline','usb0',True)
     guard=protected()
+    (root/'ssh-peer').write_text(addr)
+    import ssh_trial
+    try:
+        ssh_trial.scenario(controls)
+    finally:
+        if ssh_trial.owner_log.exists(): print(ssh_trial.owner_log.read_text())
+    ssh_check('baseline','usb0',True)
     assert guard[-1]
     baseline=snapshot()
     fw=cmd('nft','list','table','inet','trial').stdout

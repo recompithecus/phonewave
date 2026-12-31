@@ -2,6 +2,9 @@
 set -euo pipefail
 [[ $EUID == 0 && $# == 0 && $(< /proc/1/comm) == systemd && $(< /proc/sys/kernel/hostname) == phone ]]
 [[ ! -e /usb-test-initramfs && " $(< /proc/cmdline) " == *' scratch_usb_net=1 '* ]]
+[[ ${BASH_SOURCE[1]:-} == "/etc/usb-test/guest-$capability" ]]
+[[ $capability == reverse || $capability == ssh ]]
+[[ $action == "/etc/usb-test/$capability-action" ]]
 . /etc/usb-test/guest-owner
 [[ -x $action ]]
 
