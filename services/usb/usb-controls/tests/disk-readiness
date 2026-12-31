@@ -1,0 +1,42 @@
+#!/bin/sh
+# No USB device, mounts or files. Advance a synthetic clock one sample per poll.
+set -eu
+cd "$(dirname "$0")"
+. ./guest-disk
+sleep() { [ "$1" = 0.1 ]; }
+host_ro() { echo "$independent"; }
+sample_disk() {
+    count=$((count + 1))
+    if [ -n "$samples" ]; then
+        set -- $samples
+        node=$1 size=$2 ro=$3
+        shift 3
+        samples="$*"
+    fi
+}
+
+check() {
+    local name=$1 expected=$2 polls=$3 independent=$4 samples=$5 count=0 result=refused
+    if await_disk "$name"; then result=ready; fi
+    if [ "$result:$count" != "$expected:$polls" ]; then
+        echo "unexpected $name result=$result samples=$count" >&2
+        exit 1
+    fi
+    echo "PASS fixture $name $result samples=$count"
+}
+
+check initial ready 1 1 '1 4096 1'
+check restored ready 3 1 '0 absent absent 1 absent absent 1 4096 1'
+check late-ro ready 2 1 '1 4096 0 1 4096 1'
+check late-size ready 2 1 '1 0 1 1 4096 1'
+check persistent-zero refused 101 1 '1 4096 0'
+check missing-ro refused 101 1 '1 4096 absent'
+check missing-size refused 101 1 '1 absent 1'
+check missing-node refused 101 1 '0 4096 1'
+check disjoint refused 101 1 '1 4096 0 1 0 1 0 4096 1'
+check changed-ro refused 1 0 '1 4096 1'
+check vanished-ro refused 1 absent '1 4096 1'
+for flag in 0 absent; do
+    if require_disk_ro pre-bind "$flag"; then exit 1; fi
+    echo "PASS fixture pre-bind-$flag refused"
+done

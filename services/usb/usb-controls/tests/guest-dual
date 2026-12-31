@@ -1,0 +1,10 @@
+# Bash. Only the NIC-free test VM, never reverse. Longer synthetic leases keep
+# explicit withdrawal and carrier-loss probes separate from expiry.
+set -euo pipefail
+capability=dual
+readonly duration=100
+for name in ssh forward; do
+    [[ -x /etc/usb-test/$name-action ]]
+done
+. /etc/usb-test/dual-records
+. /etc/usb-test/guest-network

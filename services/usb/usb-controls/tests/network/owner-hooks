@@ -1,0 +1,105 @@
+# Bash functions only. The guarded VM entry point supplies the action calls.
+# Preserve the exit status and reject extra lines, including blank lines.
+read_hook() {
+    local result LC_ALL=C
+    # Bash drops NUL in command substitutions. Make it invalid instead.
+    result=$(read_action "$1" | tr '\000' '?' && printf '.') || return 1
+    result=${result%.}
+    result=${result%$'\n'}
+    case $1 in
+        identity)
+            # Canonical positive signed ifindex and unsigned carrier-down count.
+            [[ $result =~ ^([1-9][0-9]{0,9}):(0|[1-9][0-9]{0,9})$ ]] || return 1
+            (( BASH_REMATCH[1] <= 2147483647 && BASH_REMATCH[2] <= 4294967295 )) || return 1 ;;
+
+        state) [[ $result == off || $result == active || $result == isolated ]] || return 1 ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$result"
+}
+
+owner_identity() { read_hook identity; }
+owner_healthy() { [[ $(read_hook state) == active ]]; }
+owner_known() { [[ $1 == "$capability" ]]; }
+owner_bound() { return 0; }
+
+owner_status() {
+    case $(read_hook state) in
+        active)
+            if [[ -n $lease_host && $(owner_identity) == "$lease_host" ]]; then
+                echo "ok $capability"
+            else
+                echo failed
+            fi ;;
+        off) echo 'ok off' ;;
+        isolated) echo 'ok isolated' ;;
+        *) echo failed ;;
+    esac
+}
+
+owner_stop() {
+    # Only the network backend can verify detach and release quarantine.
+    if change_action disable; then
+        case $(read_hook state) in off|isolated) return 0 ;; esac
+    fi
+    cleanup_pending=failed
+}
+
+owner_plan() {
+    if [[ $1 == disable ]]; then plan=revoke; return; fi
+    plan=deny
+    case $(read_hook state) in
+        active) if [[ -n $lease_host ]]; then plan=unchanged; fi ;;
+        off) if [[ -z $lease_host ]]; then plan=change; fi ;;
+    esac
+}
+
+owner_apply() {
+    local before
+    applied=no
+    before=$(owner_identity) || return 0
+    # Even a partially completed enable requires cleanup on owner termination.
+    cleanup_pending=yes
+    if [[ $capability == ssh ]]; then
+        [[ $deadline == 0 ]] || return 0
+        reserve_deadline
+        change_action enable "$reserved_deadline" || return 0
+    else
+        change_action enable || return 0
+    fi
+    owner_healthy || return 0
+    expected_host=$before
+    applied=yes
+}
+
+# Do not reinterpret a repeated enable as fresh consent when the pre-request
+# check just revoked the old generation or finished a cleanup retry.
+check_record() {
+    local previous=$lease_host pending=$cleanup_pending
+    check_session
+    if [[ ${incoming:-} == "enable $capability" ]] &&
+       [[ $pending != no || $previous != "$lease_host" ]]; then
+        refused=yes
+    fi
+}
+
+checked_request() {
+    local incoming=$1 refused=no
+    network_check
+    if [[ $refused == yes ]]; then reply=failed; return; fi
+    network_request "$1"
+}
+
+network_dispatch() {
+    owner_dispatch "$1"
+    if [[ $1 == "enable $capability" && $reply != "ok $capability" ]] ||
+       [[ $1 == status && $reply == failed ]]; then
+        if [[ -n $lease_host && $cleanup_pending == no ]]; then revoke_session failure; fi
+        reply=failed
+    fi
+}
+
+network_stop() {
+    owner_listener_lost
+    if [[ $cleanup_pending != no ]]; then rc=1; fi
+}

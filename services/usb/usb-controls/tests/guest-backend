@@ -1,0 +1,162 @@
+# Only sourced by the test initramfs after the PID 1 and sole UDC guards.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+[ "$PWD" = /sys/kernel/config/usb_gadget/test ] || exit 1
+connect() { bind_dummy; }
+
+bind_dummy() {
+    set -- configs/c.1/*
+    for link do [ ! -L "$link" ] || break; done
+    [ -L "$link" ] || return 0
+    if [ -L configs/c.1/mass_storage.disk ]; then
+        require_disk_ro pre-bind "$(cat functions/mass_storage.disk/lun.0/ro 2>/dev/null || echo absent)" || return 1
+        echo 'PASS disk phase=pre-bind lun.0/ro=1'
+    fi
+    echo dummy_udc.0 > UDC || return 1
+    wait_for test -e /sys/bus/usb/devices/1-1/idProduct || return 1
+    [ "$(cat /sys/bus/usb/devices/1-1/idProduct)" = 0104 ] || return 1
+    wait_for test -e /sys/bus/usb/devices/1-1:1.0 || return 1
+    echo "USB host device $(cat /sys/bus/usb/devices/1-1/devnum)"
+}
+
+disconnect() {
+    local current
+    current=$(cat UDC) || return 1
+    if [ -n "$current" ]; then printf '\n' > UDC || return 1; fi
+    current=$(cat UDC) && [ -z "$current" ] || return 1
+    wait_for test ! -e /sys/bus/usb/devices/1-1 || return 1
+    wait_for test ! -e /sys/block/sda || return 1
+    wait_for test ! -e /dev/sda || return 1
+}
+
+function_name() {
+    case $1 in
+        disk) echo mass_storage.disk ;;
+        keyboard|trackpad|gamepad) echo "hid.$1" ;;
+        midi) echo midi.trial ;;
+        mtp) echo ffs.mtp ;;
+        ptp) echo ffs.ptp ;;
+        *) return 1 ;;
+    esac
+}
+
+write_function() {
+    local attr
+    case $1 in
+        disk) for attr in ro file; do
+            cat /disk/$attr > "functions/$2/lun.0/$attr" || return 1
+        done ;;
+        midi) for attr in in_ports out_ports; do
+            echo 1 > "functions/$2/$attr" || return 1
+            [ "$(cat "functions/$2/$attr")" = 1 ] || return 1
+        done ;;
+        mtp|ptp) : ;;
+        *) for attr in /"$1"/*; do
+            cat "$attr" > "functions/$2/${attr##*/}" || return 1
+        done ;;
+    esac
+}
+
+allowed() { function_name "$1" >/dev/null; }
+base_ok() { [ -d functions ] && [ -d configs/c.1 ]; }
+absent() {
+    local fn
+    fn=$(function_name "$1") || return 1
+    [ ! -L "configs/c.1/$fn" ] && [ ! -e "functions/$fn" ] && [ "$responder_kind" != "$1" ]
+}
+present() {
+    local fn
+    fn=$(function_name "$1") || return 1
+    [ -L "configs/c.1/$fn" ] && [ "configs/c.1/$fn" -ef "functions/$fn" ]
+}
+prepare() {
+    local fn
+    fn=$(function_name "$1") || return 1
+    mkdir "functions/$fn" && write_function "$1" "$fn" && ln -s "$PWD/functions/$fn" configs/c.1/
+}
+
+remove() { remove_function "$1"; }
+remove_function() {
+    local fn
+    fn=$(function_name "$1") || return 1
+    if [ -L "configs/c.1/$fn" ]; then rm "configs/c.1/$fn" || return 1; fi
+    if [ -d "functions/$fn" ]; then rmdir "functions/$fn" || return 1; fi
+}
+
+ffs_dir=0
+ffs_mounted=0
+mount_ffs() {
+    mkdir /ffs || return 1
+    ffs_dir=1
+    mount -t functionfs -o uid=61001,gid=61001,rmode=0500,fmode=0600 "$responder_kind" /ffs || return 1
+    ffs_mounted=1
+    # Before descriptor submission only ep0 exists. This is pending, not unsafe.
+    [ "$(stat -c '%u:%g:%a' /ffs/ep0)" = 61001:61001:600 ] || return 1
+    [ ! -e /ffs/ep1 ] && [ ! -e /ffs/ep2 ] && [ ! -e /ffs/ep3 ] || return 1
+    if endpoints_ready; then return 1; else [ "$?" = 1 ] || return 1; fi
+    echo "PENDING $responder_kind ep0=61001:61001:0600 ep1..3 absent"
+}
+
+unmount_ffs() {
+    if [ "$ffs_mounted" = 1 ]; then
+        umount /ffs || return 1
+        ffs_mounted=0
+    fi
+    if [ "$ffs_dir" = 1 ]; then
+        rmdir /ffs || return 1
+        ffs_dir=0
+    fi
+}
+
+# Faults are selected only by this guest's test sequence, never the CLI.
+fault=none
+new_export() {
+    # One mount preserves renameat2 semantics between the private siblings.
+    mkdir /data
+    mount -t tmpfs -o size=4m,nr_inodes=128,mode=0555,uid=0,gid=0,nodev,nosuid,noexec tmpfs /data
+    mkdir -m 700 /data/export /data/staging
+    chown 61001:61001 /data/export /data/staging
+}
+
+retain_export() {
+    # Once the child is gone, only PID 1 may traverse either directory.
+    chmod 700 /data
+    mkdir -m 700 "/retained-$1"
+    mount --move /data "/retained-$1"
+    rmdir /data
+    [ -d "/retained-$1/export" ] && [ -d "/retained-$1/staging" ] || exit 1
+}
+
+start_responder() {
+    if [ "$responder_kind" = ptp ]; then
+        env -i /bin/python3 -BS /guest-launch.py ptp </dev/null &
+    else
+        python3 -BS /guest-launch.py "$responder_kind" "$fault" </dev/null &
+    fi
+    responder=$!
+    rejected_endpoint=
+    observed_pid=$responder
+    if [ "$fault" = crash ]; then echo "$responder" > /camera-pid; fi
+}
+endpoints_ready() {
+    [ "$(cat "functions/ffs.$responder_kind/ready")" = 1 ] && [ -e /ffs/ep0 ] &&
+        [ -e /ffs/ep1 ] && [ -e /ffs/ep2 ] && [ -e /ffs/ep3 ] || return 1
+    local target='' rc node
+    case $fault in
+        readiness) target=/ffs/ep3 ;;
+        ep[0-3]) target=/ffs/$fault ;;
+    esac
+    if [ -n "$target" ]; then
+        [ -z "$(cat UDC)" ] || return 2
+        for node in /ffs/ep0 /ffs/ep1 /ffs/ep2 /ffs/ep3; do
+            [ "$(stat -c '%u:%g:%a' "$node")" = 61001:61001:600 ] || return 2
+        done
+        echo "FAULT $responder_kind ready=1 unbound ep0..3=61001:61001:0600 chmod 0640 $target"
+        chmod 0640 "$target" || return 2
+    fi
+    python3 -BS /guest-inspect.py "$responder_kind" "$responder" "$target" && return 0
+    rc=$?
+    if [ "$rc" = 42 ] && [ -n "$target" ]; then
+        rejected_endpoint="$responder_kind:$target"
+    fi
+    return 2
+}
