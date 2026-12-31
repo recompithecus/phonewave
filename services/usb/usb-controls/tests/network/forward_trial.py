@@ -23,6 +23,13 @@ received = Path('/run/forward-received')
 destinations = ('192.0.2.2', 'fd43::2')
 translated = ('::ffff:192.0.2.1', 'fd43::1')
 client_code = CLIENT.replace('8080),1)', '8081),.35)').replace('with s,', 's.settimeout(None)\nwith s,')
+# Only synthetic TCP probes: bound exponential backoff during the missing
+# DHCP route so both families retry within the original regrant window.
+# TCP_RTO_MAX_MS is 44 in the test kernel's linux/tcp.h.
+client_code = client_code.replace('s.settimeout(None)', '''s.settimeout(None)
+rto = getattr(socket, 'TCP_RTO_MAX_MS', 44)
+s.setsockopt(socket.IPPROTO_TCP, rto, 4000)
+assert s.getsockopt(socket.IPPROTO_TCP, rto) == 4000''')
 server_code = SERVER.replace('8080', '8081').replace('            self.wfile.write',
     '            with open("/run/forward-received", "ab") as out: out.write(line)\n            self.wfile.write')
 DNS = r'''import socket,struct,sys
@@ -133,7 +140,11 @@ def stale(label, flows):
 
 def old_dropped():
     rules = cmd('nft', '-n', 'list', 'chain', 'inet', 'trial', 'forward').stdout
-    return len(re.findall(r'counter packets [1-9]\d* bytes \d+ drop', rules)) == 2
+    counts = re.findall(r'counter packets (\d+) bytes \d+ drop', rules)
+    if len(counts) == 2 and all(map(int, counts)):
+        print('Old TCP mark drops IPv4 and IPv6:', counts)
+        return True
+    return False
 
 
 def cycle(client, controls):
