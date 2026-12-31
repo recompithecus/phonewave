@@ -131,7 +131,8 @@ def old(flows):
         record('old session gone ' + host, p.wait(6) == 255 and p.stdout.read() == '')
 
 
-if not __debug__ or Path(__file__).resolve() != Path('/etc/usb-test/trial.py'):
+if (not __debug__ or Path(__file__).resolve() != Path('/etc/usb-test/trial.py')
+        or sys.argv[1:] not in ([], ['input-only'])):
     raise SystemExit('requires guarded RNDIS trial')
 cmd(
     'nft',
@@ -173,6 +174,7 @@ controls('initial')
 if sys.argv[1:] == ["input-only"]:
     from input_trial import exercise
     exercise(s, controls, addr)
+    Path('/run/cases.json').write_text(json.dumps(cases))
     for p in procs:
         p.terminate()
     sys.exit(0)

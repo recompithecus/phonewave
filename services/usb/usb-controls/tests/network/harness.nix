@@ -1,4 +1,5 @@
-{ dual, rndis ? false }:
+{ dual, rndis ? false, inputOnly ? false }:
+assert !inputOnly || rndis;
 assert !(dual && rndis);
 let
   # Standalone test dependencies only. No device flake or system configuration.
@@ -19,7 +20,7 @@ let
     ../guest-dual ./dual_trial.py ./owner-hooks ./dual-records
     ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
   ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/trial.py ] else [ ./veth/usb_link.py ]);
-  trial = if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
+  trial = if inputOnly then "trial.py input-only" else if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
 in
 pkgs.testers.runNixOSTest {
   name = "usb-reverse";
