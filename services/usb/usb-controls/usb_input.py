@@ -48,13 +48,17 @@ def slot(owner):
     return 'grant_' + owner
 
 
+def owner_chains(slots):
+    return [f' chain {name} {{ }}' for name in slots]
+
+
 def boundary(interface, owners=()):
     """Exclusive install: do not append to or adopt a pre-existing table."""
     slots = sorted(slot(owner) for owner in owners)
     if len(slots) != len(set(slots)):
         raise ValueError('duplicate owner')
     lines = ['create table inet usb_local', 'table inet usb_local {', ' chain link_role { }']
-    lines.extend(f' chain {name} {{ }}' for name in slots)
+    lines.extend(owner_chains(slots))
     lines.extend([' chain usb_only {', '  jump link_role'])
     lines.extend(f'  jump {name}' for name in slots)
     lines.extend(['  drop', ' }', ' chain inbound {',

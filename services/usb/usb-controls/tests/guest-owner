@@ -12,6 +12,11 @@ clock_now() {
 }
 
 # A planned reconfiguration may change identity but never renews the deadline.
+reserve_deadline() {
+    clock_now
+    reserved_deadline=$((now + duration))
+}
+
 arm_session() {
     if ! owner_bound; then
         lease_host=
@@ -28,8 +33,8 @@ arm_session() {
     lease_host=$identity
     cleanup_pending=no
     if [ "$deadline" = 0 ]; then
-        clock_now
-        deadline=$((now + duration))
+        reserve_deadline
+        deadline=$reserved_deadline
         session=$((session + 1))
     fi
     echo "LEASE session=$session host=$lease_host deadline=$deadline"
@@ -79,7 +84,7 @@ owner_revoke() {
 }
 
 owner_change() {
-    local expected_host=''
+    local expected_host='' reserved_deadline=0
     owner_apply "$1" "$2"
     # A verified rollback may have changed the host number. Keep the
     # original deadline, but still report the request as failed.
