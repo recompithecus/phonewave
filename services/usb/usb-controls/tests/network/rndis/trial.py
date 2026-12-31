@@ -22,7 +22,8 @@ from guest import (
     start,
     topology,
 )
-from usb_link import H, controller, g, host_path, net, peer_cmd, udc, check_identity
+from usb_link import H, host_path, net, peer_cmd, check_identity
+from dummy_gadget import gadget
 
 
 def until(pred):
@@ -31,28 +32,6 @@ def until(pred):
         if time.monotonic() > deadline:
             raise TimeoutError((os.listdir(net), cmd('ip', '-br', 'link').stdout))
         time.sleep(0.06)
-
-
-def gadget():
-    assert os.listdir(net) == ['lo'] and not list(Path('/sys/class/udc').glob('*'))
-    for mod in ['libcomposite', 'usb_f_rndis', 'rndis_host', 'dummy_hcd']:
-        cmd('modprobe', mod)
-    controller()
-    assert not list(g.parent.iterdir())
-    g.mkdir()
-    (g / 'configs/c.1').mkdir()
-    f = g / 'functions/rndis.usb0'
-    f.mkdir()
-    for key, value in [
-        ('idVendor', '0x1d6b'),
-        ('idProduct', '0x0104'),
-        ('max_speed', 'high-speed'),
-        ('functions/rndis.usb0/dev_addr', '02:aa:bb:00:00:11'),
-        ('functions/rndis.usb0/host_addr', '02:aa:bb:00:00:12'),
-    ]:
-        (g / key).write_text(value)
-    (g / 'configs/c.1/rndis.usb0').symlink_to(f)
-    (g / 'UDC').write_text(udc)
 
 
 def move():

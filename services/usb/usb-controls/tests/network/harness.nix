@@ -19,7 +19,7 @@ let
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py ./owner-hooks ./dual-records
     ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
-  ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/trial.py ] else [ ./veth/usb_link.py ]);
+  ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/dummy_gadget.py ./rndis/trial.py ] else [ ./veth/usb_link.py ]);
   trial = if inputOnly then "trial.py input-only" else if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
 in
 pkgs.testers.runNixOSTest {
