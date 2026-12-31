@@ -43,6 +43,21 @@ def inspect(pid):
     for ns in ('ipc', 'net', 'mnt'):
         require(not (proc / 'ns' / ns).samefile('/proc/1/ns/' + ns), ns)
     root = proc / 'root'
+    permissions('/ffs', 0o500)
+    for i in range(4):
+        permissions(f'/ffs/ep{i}', 0o600)
+    mounts = {line.split()[4]: line for line in Path('/proc/self/mountinfo').read_text().splitlines()}
+    require(' - functionfs mtp ' in mounts['/ffs'], 'wrong FunctionFS mount')
+    for fd in (proc / 'fd').iterdir():
+        if int(fd.name) > 2:
+            target = os.readlink(fd)
+            require(target.startswith(('/ffs/', '/sandbox/ffs/', '/umtprd', 'anon_inode:', 'socket:')),
+                    f'unexpected descriptor {target}')
+    return root, mounts
+
+
+def inspect_mtp(pid):
+    root, mounts = inspect(pid)
     require(set(os.listdir(root)) == {'umtprd', 'nix', 'ffs', 'data', 'umtprd.conf'}, 'root contents')
     require((root / 'umtprd.conf').read_bytes() == settings('/ffs', '/data/export').encode(), 'config')
     require(os.statvfs(root).f_flag & os.ST_RDONLY, 'root must be read-only')
@@ -57,22 +72,14 @@ def inspect(pid):
         require(stat.S_ISDIR(child.lstat().st_mode) and child.samefile('/data/' + name), name)
         permissions(child, 0o700)
         require(mount_id(child) == mount_id(data), 'separate data mounts')
-    permissions('/ffs', 0o500)
-    for i in range(4):
-        permissions(f'/ffs/ep{i}', 0o600)
-    mounts = {line.split()[4]: line for line in Path('/proc/self/mountinfo').read_text().splitlines()}
-    require(' - functionfs mtp ' in mounts['/ffs'], 'wrong FunctionFS mount')
     require(' - tmpfs ' in mounts['/data'], 'expected tmpfs')
     require({'nosuid', 'nodev', 'noexec'} <= set(mounts['/data'].split()[5].split(',')), 'export flags')
     fs = os.statvfs(data)
     require(fs.f_blocks * fs.f_frsize == 4 << 20 and fs.f_files == 128, 'export limits')
-    for fd in (proc / 'fd').iterdir():
-        if int(fd.name) > 2:
-            target = os.readlink(fd)
-            require(target.startswith(('/ffs/', '/sandbox/ffs/', '/umtprd', 'anon_inode:', 'socket:')),
-                    f'unexpected descriptor {target}')
     print(f'PASS isolation pid={pid}: uid/gid=61001 groups=none caps=0 NNP=1 private ipc/net/mnt '
           'ro root; export+staging 0700 same tmpfs 4MiB/128; FFS 0500/0600', flush=True)
 
 
-inspect(sys.argv[1])
+if sys.argv[1] != 'mtp':
+    raise ValueError('unknown responder')
+inspect_mtp(sys.argv[2])

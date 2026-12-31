@@ -20,7 +20,7 @@ service_request() {
     esac
     fn=$(function_name "$name") || { echo invalid >&4; return; }
     # A change to another function must not restart or extend an MTP grant.
-    if [ -n "$responder" ] && [ "$name" != mtp ]; then echo failed >&4; return; fi
+    if [ -n "$responder" ] && [ "$name" != "$responder_kind" ]; then echo failed >&4; return; fi
     if { [ "$verb" = enable ] && [ ! -L "configs/c.1/$fn" ]; } ||
        { [ "$verb" = disable ] && [ -L "configs/c.1/$fn" ]; }; then
         if [ "$verb $name" = 'enable mtp' ]; then new_export; fi

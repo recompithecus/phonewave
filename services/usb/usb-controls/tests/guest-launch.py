@@ -24,7 +24,7 @@ def mount(source, target, flags):
     checked(LIBC.mount(source, target, None, ctypes.c_ulong(flags), None))
 
 
-def launch(fault):
+def isolate(root, storage):
     if (os.getppid() != 1 or not Path('/usb-test-initramfs').is_file() or
             'usb_dummy_test' not in Path('/proc/cmdline').read_text().split() or
             os.listdir('/sys/class/udc') != ['dummy_udc.0'] or
@@ -35,11 +35,11 @@ def launch(fault):
     os.umask(0o077)
     os.unshare(os.CLONE_NEWNS | os.CLONE_NEWIPC | os.CLONE_NEWNET)
     mount(None, b'/', PRIVATE | REC)
-    mount(b'/sandbox', b'/sandbox', BIND)
-    mount(None, b'/sandbox', REMOUNT | BIND | RDONLY | NODEV | NOSUID)
-    for path in (b'/ffs', b'/data'):
-        mount(path, b'/sandbox' + path, BIND)
-    os.chroot('/sandbox')
+    mount(root, root, BIND)
+    mount(None, root, REMOUNT | BIND | RDONLY | NODEV | NOSUID)
+    for path in (b'/ffs', storage):
+        mount(path, root + path, BIND)
+    os.chroot(root)
     os.chdir('/')
     os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[0])
     for limit, value in ((resource.RLIMIT_AS, 128 << 20), (resource.RLIMIT_NPROC, 16),
@@ -51,6 +51,10 @@ def launch(fault):
     os.setgroups([])
     os.setresgid(61001, 61001, 61001)
     os.setresuid(61001, 61001, 61001)
+
+
+def launch_mtp(fault):
+    isolate(b'/sandbox', b'/data')
     if os.access('/data', os.W_OK) or not all(
             os.access('/data/' + name, os.R_OK | os.W_OK | os.X_OK)
             for name in ('export', 'staging')):
@@ -67,7 +71,9 @@ def launch(fault):
 
 
 try:
-    launch(sys.argv[1])
+    if sys.argv[1] != 'mtp':
+        raise ValueError('unknown responder')
+    launch_mtp(sys.argv[2])
 except Exception as exc:
     print('launcher refused:', repr(exc), flush=True)
     sys.exit(78)

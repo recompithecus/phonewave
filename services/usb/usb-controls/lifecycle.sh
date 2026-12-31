@@ -2,6 +2,23 @@
 # Check every fallible step explicitly: callers may use `if change ...`.
 responder=
 responder_status=
+responder_kind=
+
+uses_responder() { [ "$1" = mtp ]; }
+
+begin_responder() {
+    responder_kind=$1
+    responder_status=
+    mount_ffs && start_responder && await_ready
+}
+
+end_responder() {
+    local failed=0
+    stop_responder || failed=1
+    unmount_ffs || failed=1
+    responder_kind=
+    return "$failed"
+}
 
 responder_alive() {
     [ -z "$responder" ] || [ -e "/proc/$responder/exe" ]
@@ -47,9 +64,8 @@ stop_responder() {
 # Keep unwinding after a failed child. Never erase the export.
 disable_one() {
     local failed=0
-    if [ "$1" = mtp ]; then
-        stop_responder || failed=1
-        unmount_ffs || failed=1
+    if uses_responder "$1"; then
+        end_responder || failed=1
     fi
     remove "$1" || failed=1
     return "$failed"
@@ -71,9 +87,8 @@ change() {
         else
             prepare "$capability" || { failed=1; break; }
             added="$capability $added"
-            if [ "$capability" = mtp ]; then
-                responder_status=
-                mount_ffs && start_responder && await_ready || { failed=1; break; }
+            if uses_responder "$capability"; then
+                begin_responder "$capability" || { failed=1; break; }
             fi
         fi
     done

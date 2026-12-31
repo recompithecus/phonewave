@@ -68,7 +68,7 @@ ffs_mounted=0
 mount_ffs() {
     mkdir /ffs || return 1
     ffs_dir=1
-    mount -t functionfs -o uid=61001,gid=61001,rmode=0500,fmode=0600 mtp /ffs || return 1
+    mount -t functionfs -o uid=61001,gid=61001,rmode=0500,fmode=0600 "$responder_kind" /ffs || return 1
     ffs_mounted=1
 }
 
@@ -103,13 +103,13 @@ retain_export() {
 }
 
 start_responder() {
-    python3 -BS /guest-launch.py "$fault" </dev/null &
+    python3 -BS /guest-launch.py "$responder_kind" "$fault" </dev/null &
     responder=$!
     observed_pid=$responder
 }
 endpoints_ready() {
-    [ "$(cat functions/ffs.mtp/ready)" = 1 ] && [ -e /ffs/ep0 ] &&
+    [ "$(cat "functions/ffs.$responder_kind/ready")" = 1 ] && [ -e /ffs/ep0 ] &&
         [ -e /ffs/ep1 ] && [ -e /ffs/ep2 ] && [ -e /ffs/ep3 ] || return 1
     if [ "$fault" = readiness ]; then chmod 0640 /ffs/ep3 || return 2; fi
-    python3 -BS /guest-inspect.py "$responder" || return 2
+    python3 -BS /guest-inspect.py "$responder_kind" "$responder" || return 2
 }
