@@ -14,7 +14,53 @@ use zbus::{
 use crate::{clock, policy::Settings};
 use std::time::{Duration, Instant};
 type Row = (String, bool, u8, u64, u64, u64, u8);
+#[derive(Default)]
+pub struct Published {
+    rows: Vec<Row>,
+    saver: bool,
+    last: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    Event,
+    Tick,
+}
+
+impl Published {
+    fn update(
+        &mut self,
+        rows: Vec<Row>,
+        saver: bool,
+        source: Source,
+        online: bool,
+        now: Instant,
+    ) -> bool {
+        let immediate = self.saver != saver
+            || self.rows.len() != rows.len()
+            || self
+                .rows
+                .iter()
+                .zip(&rows)
+                .any(|(a, b)| (&a.0, a.1, a.2, a.3, a.6) != (&b.0, b.1, b.2, b.3, b.6));
+        let bytes = source == Source::Tick
+            && online
+            && rows != self.rows
+            && self
+                .last
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(3));
+        if !immediate && !bytes {
+            return false;
+        }
+        self.rows = rows;
+        self.saver = saver;
+        self.last = Some(now);
+        true
+    }
+}
+
 pub struct Service {
+    pub published: Published,
     pub hint: Option<(i64, i64)>,
     pub cycle: (i64, i64),
     pub last: u64,
@@ -96,7 +142,7 @@ impl Service {
     pub async fn refresh(
         &mut self,
         e: &SignalEmitter<'_>,
-        changed: bool,
+        source: Source,
         flush: bool,
     ) -> anyhow::Result<()> {
         let now = clock::now();
@@ -105,7 +151,7 @@ impl Service {
             self.filter
                 .collect(&mut self.policy, &now, now.uptime.saturating_sub(self.last))?;
         self.last = now.uptime;
-        let update = changed || counts || self.cycle != cycle;
+        let update = source == Source::Event || counts || self.cycle != cycle;
         self.cycle = cycle;
         let mut reached = Vec::new();
         for (id, app) in &mut self.policy.apps {
@@ -127,7 +173,13 @@ impl Service {
         for id in reached {
             Self::limit_reached(e, &id).await?;
         }
-        if update {
+        if self.published.update(
+            self.rows(),
+            self.policy.data_saver,
+            source,
+            self.online,
+            Instant::now(),
+        ) {
             Self::apps_changed(e).await?;
         }
         Ok(())
@@ -136,7 +188,7 @@ impl Service {
         if self.reporter.as_deref() == Some(name) {
             self.filter.release();
             self.reporter = None;
-            self.refresh(e, true, true).await?;
+            self.refresh(e, Source::Event, true).await?;
         }
         Ok(())
     }
@@ -151,12 +203,9 @@ policy_interface! {
         pub async fn apps_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
         #[zbus(signal)]
         pub async fn limit_reached(emitter: &SignalEmitter<'_>, app_id: &str) -> zbus::Result<()>;
-        async fn list_apps(
-            &mut self,
-            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
-        ) -> fdo::Result<Vec<Row>> {
-            self.refresh(&e, false, false).await.map_err(failure)?;
-            Ok(self.rows())
+        // Reads never collect counters or publish changes, even when called from AppsChanged.
+        fn list_apps(&self) -> Vec<Row> {
+            self.rows()
         }
         async fn set_data_saver(
             &mut self,
@@ -168,7 +217,7 @@ policy_interface! {
             authorize(conn, &header, None).await?;
             if enabled != self.policy.data_saver {
                 self.policy.data_saver = enabled;
-                self.refresh(&e, true, true).await.map_err(failure)?;
+                self.refresh(&e, Source::Event, true).await.map_err(failure)?;
                 self.data_saver_changed(&e).await?;
             }
             Ok(())
@@ -194,7 +243,7 @@ policy_interface! {
                 background,
                 limit,
             });
-            self.refresh(&e, true, true).await.map_err(failure)
+            self.refresh(&e, Source::Event, true).await.map_err(failure)
         }
         async fn override_app(
             &mut self,
@@ -204,14 +253,14 @@ policy_interface! {
             #[zbus(signal_emitter)] e: SignalEmitter<'_>,
         ) -> fdo::Result<()> {
             authorize(conn, &header, None).await?;
-            self.refresh(&e, false, false).await.map_err(failure)?;
+            self.refresh(&e, Source::Event, false).await.map_err(failure)?;
             let app = self.policy.apps.get_mut(&id)
                 .ok_or_else(|| Error::InvalidArgs("Unknown app".into()))?;
             let [front, back] = app.history.counts(self.cycle);
             if !app.lift(self.cycle.0, front.saturating_add(back)) {
                 return Err(Error::InvalidArgs("App has not reached its limit".into()));
             }
-            self.refresh(&e, true, true).await.map_err(failure)
+            self.refresh(&e, Source::Event, true).await.map_err(failure)
         }
         async fn report(
             &mut self,
@@ -234,9 +283,31 @@ policy_interface! {
                 self.policy.apps.entry(id.clone()).or_default();
             }
             self.reporter = Some(sender);
-            self.refresh(&e, true, old != self.policy.apps.len())
+            self.refresh(&e, Source::Event, old != self.policy.apps.len())
                 .await
                 .map_err(failure)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reads_are_silent_and_only_online_ticks_announce_bytes() {
+        // No mutable receiver, signal emitter or async work in the D-Bus read path.
+        let _: fn(&Service) -> Vec<Row> = Service::list_apps;
+        let mut published = Published::default();
+        let now = Instant::now();
+        let rows = |bytes, state| vec![("mail".into(), true, 0, 100, bytes, 0, state)];
+        assert!(published.update(rows(0, 0), false, Source::Event, true, now));
+        let later = now + Duration::from_secs(4);
+        assert!(!published.update(rows(5, 0), false, Source::Event, true, later));
+        assert!(!published.update(rows(5, 0), false, Source::Tick, false, later));
+        assert!(published.update(rows(5, 0), false, Source::Tick, true, later));
+        assert!(!published.update(rows(6, 0), false, Source::Tick, true, later));
+        assert!(published.update(rows(100, 3), false, Source::Event, true, later));
+        assert!(!published.update(rows(100, 3), false, Source::Event, true, later));
+        assert!(published.update(rows(100, 3), true, Source::Event, true, later));
     }
 }

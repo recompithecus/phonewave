@@ -1,3 +1,4 @@
+use crate::bus::Source;
 use crate::{bus::Service, clock, filter::Filter, links, names::*};
 use anyhow::{Result, bail};
 use async_signal::{Signal, Signals};
@@ -58,6 +59,7 @@ async fn changed(stream: &mut MessageStream) -> Result<Event> {
 enum Event {
     Links,
     Tick,
+    Limit,
     Stop,
     Gone(String),
 }
@@ -97,6 +99,7 @@ pub async fn run(conn: Connection, network: Connection) -> Result<()> {
         .at(
             PATH,
             Service {
+                published: Default::default(),
                 filter,
                 reporter: None,
                 policy,
@@ -138,7 +141,7 @@ pub async fn run(conn: Connection, network: Connection) -> Result<()> {
         let limit = async {
             drops.readable().await?;
             while ring.next().is_some() {}
-            Ok(Event::Tick)
+            Ok(Event::Limit)
         };
         let event = future::or(
             future::or(shutdown, owner),
@@ -161,17 +164,24 @@ pub async fn run(conn: Connection, network: Connection) -> Result<()> {
                 s.filter.set_links(&indices)?;
                 s.hint = hint;
                 s.online = !indices.is_empty();
-                s.refresh(emitter, true, ended).await?;
+                s.refresh(emitter, Source::Event, ended).await?;
             }
             Event::Stop => {
                 let mut s = interface.get_mut().await;
                 s.filter.release();
-                s.refresh(emitter, false, true).await?;
+                s.refresh(emitter, Source::Event, true).await?;
                 return Ok(());
+            }
+            Event::Limit => {
+                interface
+                    .get_mut()
+                    .await
+                    .refresh(emitter, Source::Event, false)
+                    .await?
             }
             Event::Tick => {
                 let mut s = interface.get_mut().await;
-                s.refresh(emitter, false, false).await?;
+                s.refresh(emitter, Source::Tick, false).await?;
                 let secs = (s.cycle.1 - clock::wall_clock()).clamp(1, 10);
                 next = Instant::now() + Duration::from_secs(secs as u64);
             }
