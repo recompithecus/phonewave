@@ -33,7 +33,12 @@ elif sys.argv[1] == 'serve-dual':
     serve(RUNTIME, relay, capabilities=('ssh', 'forward'))
 elif sys.argv[1] == 'serve-retained':
     drop(65534)
-    serve(RUNTIME, relay, capabilities=('mtp',) if os.path.isfile('/retained-mtp') else ('midi',))
+    caps = ('mtp',) if os.path.isfile('/retained-mtp') else ('midi',)
+    if os.path.isfile('/retained-switch'):
+        if os.path.isfile('/retained-mtp') or not os.path.isfile('/retained-base'):
+            raise SystemExit('conflicting retained modes')
+        caps = ('mtp', 'midi')
+    serve(RUNTIME, relay, capabilities=caps)
 elif sys.argv[1] == 'serve':
     drop(65534)
     serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi', 'ptp'))

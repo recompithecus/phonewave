@@ -19,6 +19,9 @@ if [ -f /retained-mtp ]; then
 elif grep -qw retained_mtp /proc/cmdline; then
     exit 1
 fi
+if [ -f /retained-switch ]; then
+    [ "$optional" = midi ] && grep -qw retained_switch /proc/cmdline || exit 1
+elif grep -qw retained_switch /proc/cmdline; then exit 1; fi
 . /load
 set -- /sys/class/udc/*
 [ "$#" = 1 ] && [ "$1" = /sys/class/udc/dummy_udc.0 ] && [ -e "$1" ] || exit 1
@@ -166,6 +169,12 @@ service_client() {
     probe regrant
     kill -KILL "$listener"
 }
+if [ -f /retained-switch ]; then
+    . /guest-mtp
+    . /guest-midi
+    . /retained-switch
+    exit 1
+fi
 if [ "$optional" = mtp ]; then
     . /guest-mtp
     . /retained-mtp

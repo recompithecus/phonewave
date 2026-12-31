@@ -9,10 +9,14 @@ h = P('/sys/bus/usb/devices/1-1')
 assert P('/retained-base').is_file() and P.cwd() == P('/sys/kernel/config/usb_gadget/test')
 assert 'retained_base' in P('/proc/cmdline').read_text().split()
 base = ['rndis.usb0', 'acm.GS0']
-midi = phase in ('grant', 'prepared', 'regrant')
-mtp = phase in ('transfer', 'transferred')
+midi = phase in ('grant', 'prepared', 'regrant', 'fresh-midi')
+mtp = phase in ('transfer', 'transferred', 'cut')
 assert P('/retained-mtp').is_file() == ('retained_mtp' in P('/proc/cmdline').read_text().split())
-if mtp or midi:
+switching = P('/retained-switch').is_file()
+assert switching == ('retained_switch' in P('/proc/cmdline').read_text().split())
+if switching:
+    assert not P('/retained-mtp').exists()
+elif mtp or midi:
     assert mtp == P('/retained-mtp').is_file()
 expect = set(base + ['midi.trial'] * midi + ['ffs.mtp'] * mtp)
 assert {x.name for x in c.iterdir() if x.is_symlink()} == expect == {x.name for x in f.iterdir()}

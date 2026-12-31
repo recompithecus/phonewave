@@ -18,6 +18,13 @@ MTP-only guest. Its socket accepts only `status`, `enable mtp` and `disable mtp`
 The guest uploads and downloads a synthetic sample, compares the bytes after
 revocation, and checks that both RNDIS interfaces stay down with zero packets.
 
+`tests/base/run-switch --plan` also checks the pinned MTP initiator.
+`tests/base/run-switch` tests both functions in one boot. Only this scenario
+requires an explicit disable before switching. A refused MIDI request must
+leave a paused MTP upload intact. A separate virtual disconnect must leave
+its partial file private and block both grants until the base returns.
+The test does not open MIDI ports or send MIDI events.
+
 **Each change temporarily disconnects the entire USB device.** RNDIS and ACM
 return with a new host device number. Keeping configfs objects does not keep
 connections alive. This is not proof of physical recovery or safe replacement
