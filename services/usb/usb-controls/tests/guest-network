@@ -13,78 +13,10 @@ if [[ $capability != dual ]]; then
 fi
 . /etc/usb-test/dispatch.sh
 . /etc/usb-test/guest-owner
+. /etc/usb-test/owner-hooks
 
-
-# Preserve the exit status and reject extra lines, including blank lines.
-read_hook() {
-    local result
-    result=$(timeout -k 1 3 "$action" "$1" && printf '.') || return 1
-    result=${result%.}
-    result=${result%$'\n'}
-    case $1 in
-        identity) [[ $result =~ ^[1-9][0-9]{0,9}$ ]] && (( result <= 2147483647 )) || return 1 ;;
-        state) [[ $result == off || $result == active || $result == isolated ]] || return 1 ;;
-        *) return 1 ;;
-    esac
-    printf '%s\n' "$result"
-}
-
-owner_identity() { read_hook identity; }
-owner_healthy() { [[ $(read_hook state) == active ]]; }
-owner_known() { [[ $1 == "$capability" ]]; }
-owner_bound() { return 0; }
-
-owner_status() {
-    case $(read_hook state) in
-        active) if [[ -n $lease_host ]]; then echo "ok $capability"; else echo failed; fi ;;
-        off) echo 'ok off' ;;
-        isolated) echo 'ok isolated' ;;
-        *) echo failed ;;
-    esac
-}
-
-owner_stop() {
-    # Only the network backend can verify detach and release quarantine.
-    if timeout -k 1 12 "$action" disable; then
-        case $(read_hook state) in off|isolated) return 0 ;; esac
-    fi
-    cleanup_pending=failed
-}
-
-owner_plan() {
-    if [[ $1 == disable ]]; then plan=revoke; return; fi
-    plan=deny
-    case $(read_hook state) in
-        active) if [[ -n $lease_host ]]; then plan=unchanged; fi ;;
-        off) if [[ -z $lease_host ]]; then plan=change; fi ;;
-    esac
-}
-
-owner_apply() {
-    local before
-    applied=no
-    before=$(owner_identity) || return 0
-    # Even a partially completed enable requires cleanup on owner termination.
-    cleanup_pending=yes
-    timeout -k 1 12 "$action" enable || return 0
-    owner_healthy || return 0
-    expected_host=$before
-    applied=yes
-}
-
-network_dispatch() {
-    owner_dispatch "$1"
-    if [[ $1 == "enable $capability" && $reply != "ok $capability" ]]; then
-        if [[ -n $lease_host && $cleanup_pending == no ]]; then revoke_session failure; fi
-        reply=failed
-    fi
-}
-
-network_stop() {
-    owner_listener_lost
-    if [[ $cleanup_pending != no ]]; then rc=1; fi
-}
-
+read_action() { timeout -k 1 3 "$action" "$1"; }
+change_action() { timeout -k 1 12 "$action" "$1"; }
 
 finish() {
     local rc=$?
