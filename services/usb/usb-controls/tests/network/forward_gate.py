@@ -12,7 +12,9 @@ base = Path('/run/forward-base')
 
 def advertisement(enabled):
     options = 'EmitRouter=yes\nEmitDNS=yes\nDNS=192.0.2.2' if enabled else 'EmitRouter=no\nEmitDNS=no'
-    return '[DHCPServer]\nDefaultLeaseTimeSec=24\nMaxLeaseTimeSec=24\n' + options + '\n'
+    # The base VM disables link-local addresses. Neighbour discovery for a
+    # forwarded reply needs one when the peer is no longer in the cache.
+    return '[Network]\nAddress=fe80::1/64\n[DHCPServer]\nDefaultLeaseTimeSec=24\nMaxLeaseTimeSec=24\n' + options + '\n'
 
 
 def advertise(enabled):
