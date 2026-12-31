@@ -12,6 +12,7 @@ let
   # Read the actual guest controls, not copies in this test directory.
   files = [
     ./guest.py ./network.py ./reverse.py ./reverse-action
+    ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
   ];
@@ -75,8 +76,8 @@ pkgs.testers.runNixOSTest {
     phone.succeed(f"echo {payload} | base64 -d > /etc/usb-test/${builtins.baseNameOf file}")
     '') files)}
     phone.succeed("cd /etc/usb-test; printf %s " + base64.b64encode(${builtins.toJSON (builtins.readFile ./pins)}.encode()).decode() + " | base64 -d | sha256sum -c -")
-    phone.succeed('chmod 755 /etc/usb-test/reverse-action /etc/usb-test/ssh-action')
-    status, report = phone.execute("rc=0; timeout 185 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=175s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/reverse.py || rc=$?; cat /run/observe.log; exit $rc", timeout=195)
+    phone.succeed('chmod 755 /etc/usb-test/forward-action /etc/usb-test/forward-lease /etc/usb-test/reverse-action /etc/usb-test/ssh-action')
+    status, report = phone.execute("rc=0; timeout 220 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=210s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/reverse.py || rc=$?; cat /run/observe.log; exit $rc", timeout=230)
     print(report, flush=True)
     assert status == 0, status
     phone.copy_from_machine("/run/cases.json")

@@ -316,6 +316,13 @@ try:
     cmd(*pc,'ip','addr','add',addr+'/24','dev','end')
     guard=protected()
     (root/'ssh-peer').write_text(addr)
+    (root/'forward-peer').write_text(addr)
+    import forward_trial
+    try:
+        forward_trial.scenario(controls)
+    finally:
+        for name in ('forward-events', 'forward-owner.log'):
+            if (root/name).exists(): print((root/name).read_text())
     import ssh_trial
     try:
         ssh_trial.scenario(controls)

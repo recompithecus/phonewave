@@ -83,7 +83,7 @@ pinned libgphoto2 inside the guest to import them. Neither library ships
 in the fixture. The responder implements only the read operations needed
 for this synthetic album, not a general camera service.
 
-## USB SSH and reverse networking in a disposable VM
+## USB networking in a disposable VM
 
 From this directory on x86-64 Linux with KVM, run:
 
@@ -94,7 +94,16 @@ timeout 240 nix build -L --no-link --print-out-paths --impure -f tests/network
 
 The NixOS test starts a phone VM without a network adapter. It creates
 virtual Ethernet pairs, network namespaces and temporary SSH keys inside
-the VM. The SSH scenario keeps blanket USB trust, global SSH acceptance
+the VM. The scenarios run separately. They do not grant two roles at once.
+
+The forward scenario keeps USB SSH closed. The phone's networkd server
+supplies IPv4 gateway and DNS options. A BusyBox client applies the lease
+in its own namespace. The test checks translated traffic, stale leases and
+queued bytes after revocation. IPv6 uses a static test route. Only the
+synthetic uplink and its test DNS service are in scope. This adapts the
+isolated client trials `fb28c39` and `abb0c5d` by Simon W. Jackson.
+
+The SSH scenario keeps blanket USB trust, global SSH acceptance
 and an established-flow accept rule in place. It checks both IP families,
 key authentication, queued traffic, fresh sessions and revocation after
 explicit disable, expiry, listener death and simulated disconnect.
