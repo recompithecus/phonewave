@@ -51,6 +51,8 @@ lease_client() {
         [ "$(cat /sys/bus/usb/devices/1-1:1.1/interface)" = MTP ]
         storage
         original=$(cat "$host/devnum")
+        request owner 'disable disk' failed
+        request owner 'enable keyboard' failed
         request owner 'enable ptp' failed
         request owner 'disable ptp' failed
         [ ! -e /album ]

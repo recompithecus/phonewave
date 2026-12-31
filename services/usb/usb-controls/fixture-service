@@ -2,6 +2,7 @@
 """Unprivileged service for synthetic, disposable files only."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -9,8 +10,23 @@ from fixture import canonical, ordinary_mount, require
 from local_service import CAPABILITIES, serve
 
 
-NAMES = {'disk': 'mass_storage.disk', 'mtp': 'ffs.mtp'}
-CLI = Path(__file__).resolve().with_name('usb-controls')
+DISPATCH = Path(__file__).resolve().with_name('fixture-dispatch')
+
+
+def one_request(root, packet, env):
+    # The CLI can block taking its directory lock. Kill its whole request
+    # group on the existing service timeout, not just the shell waiting for it.
+    with subprocess.Popen([DISPATCH, root, packet], env=env, start_new_session=True,
+                          stdout=subprocess.PIPE, text=True) as child:
+        try:
+            output, _ = child.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            return 'failed'
+        if child.returncode or not output.endswith('\n') or output.count('\n') != 1:
+            return 'failed'
+        return output[:-1]
 
 
 def fixture(runtime, parent):
@@ -29,21 +45,16 @@ def fixture(runtime, parent):
     env = dict(os.environ, USB_CONTROLS_OFFLINE='1', USB_CONTROLS_IMAGE=str(image),
                USB_CONTROLS_EXPORT=str(export), PYTHONDONTWRITEBYTECODE='1')
 
-    def active():
-        return [cap for cap in CAPABILITIES if (config / NAMES.get(cap, 'hid.' + cap)).is_symlink()]
-
     def dispatch(verb, cap):
-        if verb != 'status':
-            result = subprocess.run([CLI, verb, root, cap], env=env, timeout=10)
-            if result.returncode:
-                return 'failed'
-        return 'ok ' + (','.join(active()) or 'off')
+        return one_request(root, verb + (' ' + cap if cap else ''), env)
 
     try:
         serve(str(runtime), dispatch)
     finally:
-        for cap in reversed(active()):
-            dispatch('disable', cap)
+        active = dispatch('status', '').removeprefix('ok ').split(',')
+        for cap in reversed(CAPABILITIES):
+            if cap in active:
+                dispatch('disable', cap)
 
 
 require(os.geteuid() != 0, 'must run unprivileged')
