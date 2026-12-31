@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import stat
+import resource
 import sys
 
 from mtp_config import settings
@@ -29,7 +30,7 @@ def mount_id(path):
         os.close(fd)
 
 
-def inspect(pid):
+def inspect(pid, kind, argv):
     proc = Path('/proc') / str(int(pid))
     status = dict(line.split(':', 1) for line in (proc / 'status').read_text().splitlines())
     for name in ('Uid', 'Gid'):
@@ -37,27 +38,54 @@ def inspect(pid):
     for name in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
         require(int(status[name], 16) == 0, name)
     require(not status['Groups'].strip() and int(status['NoNewPrivs']) == 1, 'privileges')
-    require(int(status['PPid']) == 1 and status['Name'].strip() == 'umtprd', 'direct child')
-    require((proc / 'cmdline').read_bytes() == b'/umtprd\0-conf\0/umtprd.conf\0', 'argv')
+    require(int(status['PPid']) == 1, 'direct child')
+    require((proc / 'cmdline').read_bytes() == argv, 'argv')
+    for limit, value in ((resource.RLIMIT_AS, 128 << 20), (resource.RLIMIT_NPROC, 16),
+                         (resource.RLIMIT_NOFILE, 64), (resource.RLIMIT_CORE, 0)):
+        require(resource.prlimit(int(pid), limit) == (value, value), 'resource limits')
     require(not (proc / 'environ').read_bytes(), 'environment')
     for ns in ('ipc', 'net', 'mnt'):
         require(not (proc / 'ns' / ns).samefile('/proc/1/ns/' + ns), ns)
     root = proc / 'root'
+    require(os.statvfs(root).f_flag & os.ST_RDONLY, 'root must be read-only')
+    require((root / 'ffs').samefile('/ffs'), 'FFS mount identity')
     permissions('/ffs', 0o500)
     for i in range(4):
         permissions(f'/ffs/ep{i}', 0o600)
     mounts = {line.split()[4]: line for line in Path('/proc/self/mountinfo').read_text().splitlines()}
-    require(' - functionfs mtp ' in mounts['/ffs'], 'wrong FunctionFS mount')
+    require(f' - functionfs {kind} ' in mounts['/ffs'], 'wrong FunctionFS mount')
+    targets = []
     for fd in (proc / 'fd').iterdir():
         if int(fd.name) > 2:
             target = os.readlink(fd)
-            require(target.startswith(('/ffs/', '/sandbox/ffs/', '/umtprd', 'anon_inode:', 'socket:')),
-                    f'unexpected descriptor {target}')
-    return root, mounts
+            targets.append(target)
+    return root, mounts, targets, status['Name'].strip()
+
+
+def inspect_ptp(pid):
+    argv = b'/bin/python3\0-BS\0/guest-launch.py\0ptp\0'
+    root, mounts, targets, _ = inspect(pid, 'ptp', argv)
+    require(set(os.listdir(root)) == {'ffs', 'album'}, 'camera root contents')
+    require(sorted(Path(path).name for path in targets) == [f'ep{i}' for i in range(4)], targets)
+    for fd in (root.parent / 'fd').iterdir():
+        if int(fd.name) > 2:
+            require(any(fd.samefile(f'/ffs/ep{i}') for i in range(4)), 'unexpected camera fd')
+    album = root / 'album'
+    require(album.samefile('/album') and ' - tmpfs ' in mounts['/album'], 'album mount identity')
+    fs = os.statvfs(album)
+    flags = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+    require(fs.f_flag & flags == flags, 'album flags')
+    require(fs.f_blocks * fs.f_frsize == 1 << 20 and fs.f_files == 16, 'album limits')
+    print(f'PASS PTP isolation pid={pid}: ro root, ro album 1MiB/16, four FFS descriptors, '
+          'UID/GID 61001, private ipc/net/mnt, no caps, limits verified', flush=True)
 
 
 def inspect_mtp(pid):
-    root, mounts = inspect(pid)
+    root, mounts, targets, name = inspect(pid, 'mtp', b'/umtprd\0-conf\0/umtprd.conf\0')
+    require(name == 'umtprd', 'direct child')
+    for target in targets:
+        require(target.startswith(('/ffs/', '/sandbox/ffs/', '/umtprd', 'anon_inode:', 'socket:')),
+                f'unexpected descriptor {target}')
     require(set(os.listdir(root)) == {'umtprd', 'nix', 'ffs', 'data', 'umtprd.conf'}, 'root contents')
     require((root / 'umtprd.conf').read_bytes() == settings('/ffs', '/data/export').encode(), 'config')
     require(os.statvfs(root).f_flag & os.ST_RDONLY, 'root must be read-only')
@@ -80,6 +108,4 @@ def inspect_mtp(pid):
           'ro root; export+staging 0700 same tmpfs 4MiB/128; FFS 0500/0600', flush=True)
 
 
-if sys.argv[1] != 'mtp':
-    raise ValueError('unknown responder')
-inspect_mtp(sys.argv[2])
+{'ptp': inspect_ptp, 'mtp': inspect_mtp}[sys.argv[1]](sys.argv[2])

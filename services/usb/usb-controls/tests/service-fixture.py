@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as directory:
             raise AssertionError('unexpected socket mode')
         request(control, b'status', b'ok off')
         request(control, b'enable midi', b'invalid')
+        request(control, b'enable ptp', b'invalid')
         request(control, b'disable midi', b'invalid')
         request(control, b'enable disk /etc/passwd', b'invalid')
         request(control, b'enable disk', b'ok disk')

@@ -10,4 +10,4 @@ let
   };
   pkgs = import (builtins.fetchTree pin) { system = "x86_64-linux"; };
 in
-with pkgs; [ linux.out linux.modules qemu_kvm pkgsStatic.busybox xz cpio python3 systemd glibc libmtp.bin (callPackage ../adapters/transfer-responder.nix { withTests = true; }) ]
+with pkgs; [ linux.out linux.modules qemu_kvm pkgsStatic.busybox xz cpio python3 systemd glibc libmtp.bin (callPackage ../adapters/transfer-responder.nix { withTests = true; }) libgphoto2 python3Packages.pillow ]

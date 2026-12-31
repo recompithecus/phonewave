@@ -4,7 +4,7 @@ responder=
 responder_status=
 responder_kind=
 
-uses_responder() { [ "$1" = mtp ]; }
+uses_responder() { [ "$1" = mtp ] || [ "$1" = ptp ]; }
 
 begin_responder() {
     responder_kind=$1

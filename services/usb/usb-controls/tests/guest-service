@@ -3,7 +3,7 @@
 
 active() {
     local name fn names=''
-    for name in disk keyboard trackpad gamepad mtp midi; do
+    for name in disk keyboard trackpad gamepad mtp midi ptp; do
         fn=$(function_name "$name")
         if [ -L "configs/c.1/$fn" ]; then names="${names:+$names,}$name"; fi
     done
@@ -19,17 +19,23 @@ service_request() {
         *) echo invalid >&4; return ;;
     esac
     fn=$(function_name "$name") || { echo invalid >&4; return; }
-    # A change to another function must not restart or extend an MTP grant.
-    if [ -n "$responder" ] && [ "$name" != "$responder_kind" ]; then echo failed >&4; return; fi
+    # PTP is an exclusive synthetic album. Reject conflicts before reconfiguration.
+    if { [ -n "$responder" ] && [ "$name" != "$responder_kind" ]; } ||
+       { [ "$name" = ptp ] && [ "$verb" = enable ] && [ -n "$lease_host" ] && [ "$responder_kind" != ptp ]; }; then
+        echo failed >&4
+        return
+    fi
     if { [ "$verb" = enable ] && [ ! -L "configs/c.1/$fn" ]; } ||
        { [ "$verb" = disable ] && [ -L "configs/c.1/$fn" ]; }; then
         if [ "$verb $name" = 'enable mtp' ]; then new_export; fi
+        if [ "$verb $name" = 'enable ptp' ]; then new_album; fi
         if ! change "$verb" "$name"; then
             revoke_session failure
             echo failed >&4
             return
         fi
         if [ "$verb $name" = 'disable mtp' ]; then retire_export; fi
+        if [ "$verb $name" = 'disable ptp' ]; then retire_album; fi
         arm_session
     fi
     active >&4
@@ -58,7 +64,7 @@ supervise_service() {
     while [ -e "/proc/$listener/exe" ]; do
         if IFS= read -r -t 1 command <&3; then
             check_session
-            if [ -n "$responder" ] && [ "${command#* }" = midi ]; then
+            if [ "$responder_kind" = mtp ] && [ "${command#* }" = midi ]; then
                 prior="$session:$deadline:$lease_host:$responder"
                 service_request "$command"
                 [ "$prior" = "$session:$deadline:$lease_host:$responder" ] || exit 1

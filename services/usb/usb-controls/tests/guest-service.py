@@ -21,7 +21,7 @@ def drop(uid):
 
 if sys.argv[1] == 'serve':
     drop(65534)
-    serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi',))
+    serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi', 'ptp'))
 else:
     _, mode, packet, expected = sys.argv
     if mode != 'root':

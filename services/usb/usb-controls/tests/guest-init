@@ -100,6 +100,7 @@ hid 2 gamepad
 [ ! -e /sys/block/sda ]
 change disable keyboard trackpad gamepad
 mtp_roundtrip 0
+. /guest-album
 . /guest-lease
 . /guest-service
 . /guest-midi

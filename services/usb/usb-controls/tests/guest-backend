@@ -25,6 +25,7 @@ function_name() {
         keyboard|trackpad|gamepad) echo "hid.$1" ;;
         midi) echo midi.trial ;;
         mtp) echo ffs.mtp ;;
+        ptp) echo ffs.ptp ;;
         *) return 1 ;;
     esac
 }
@@ -39,7 +40,7 @@ write_function() {
             echo 1 > "functions/$2/$attr" || return 1
             [ "$(cat "functions/$2/$attr")" = 1 ] || return 1
         done ;;
-        mtp) : ;;
+        mtp|ptp) : ;;
         *) for attr in /"$1"/*; do
             cat "$attr" > "functions/$2/${attr##*/}" || return 1
         done ;;
@@ -103,7 +104,11 @@ retain_export() {
 }
 
 start_responder() {
-    python3 -BS /guest-launch.py "$responder_kind" "$fault" </dev/null &
+    if [ "$responder_kind" = ptp ]; then
+        env -i /bin/python3 -BS /guest-launch.py ptp </dev/null &
+    else
+        python3 -BS /guest-launch.py "$responder_kind" "$fault" </dev/null &
+    fi
     responder=$!
     observed_pid=$responder
 }

@@ -71,9 +71,15 @@ def launch_mtp(fault):
 
 
 try:
-    if sys.argv[1] != 'mtp':
+    if sys.argv[1] == 'ptp':
+        from ptp_camera import serve
+        isolate(b'/camera', b'/album')
+        signal.alarm(45)
+        serve()
+    elif sys.argv[1] == 'mtp':
+        launch_mtp(sys.argv[2])
+    else:
         raise ValueError('unknown responder')
-    launch_mtp(sys.argv[2])
 except Exception as exc:
     print('launcher refused:', repr(exc), flush=True)
     sys.exit(78)
