@@ -1,7 +1,7 @@
 # PID 1 owns the disposable controller. Only the socket listener drops UID.
 [ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
 
-active() {
+owner_status() {
     local name fn names=''
     for name in disk keyboard trackpad gamepad mtp midi ptp; do
         fn=$(function_name "$name")
@@ -10,39 +10,39 @@ active() {
     echo "ok ${names:-off}"
 }
 
-service_request() {
-    local verb name fn
-    # Validate again at the privileged boundary. Never execute request text.
-    case "$1" in
-        status) active >&4; return ;;
-        'enable '*|'disable '*) verb=${1%% *}; name=${1#* } ;;
-        *) echo invalid >&4; return ;;
-    esac
-    fn=$(function_name "$name") || { echo invalid >&4; return; }
+owner_known() { function_name "$1" >/dev/null; }
+
+owner_plan() {
+    local verb=$1 name=$2 fn
+    fn=$(function_name "$name")
     # PTP is an exclusive synthetic album. Reject conflicts before reconfiguration.
     if { [ -n "$responder" ] && [ "$name" != "$responder_kind" ]; } ||
        { [ "$name" = ptp ] && [ "$verb" = enable ] && [ -n "$lease_host" ] && [ "$responder_kind" != ptp ]; }; then
-        echo failed >&4
+        plan=deny
         return
     fi
     if { [ "$verb" = enable ] && [ ! -L "configs/c.1/$fn" ]; } ||
        { [ "$verb" = disable ] && [ -L "configs/c.1/$fn" ]; }; then
-        if [ "$verb $name" = 'enable mtp' ]; then new_export; fi
-        if [ "$verb $name" = 'enable ptp' ]; then new_album; fi
-        if ! change "$verb" "$name"; then
-            revoke_session failure
-            echo failed >&4
-            return
-        fi
-        if [ "$verb $name" = 'disable mtp' ]; then retire_export; fi
-        if [ "$verb $name" = 'disable ptp' ]; then retire_album; fi
-        arm_session
+        plan=change
     fi
-    active >&4
+}
+
+owner_apply() {
+    local verb=$1 name=$2
+    if [ "$verb $name" = 'enable mtp' ]; then new_export; fi
+    if [ "$verb $name" = 'enable ptp' ]; then new_album; fi
+    if ! change "$verb" "$name"; then applied=no; return; fi
+    if [ "$verb $name" = 'disable mtp' ]; then retire_export; fi
+    if [ "$verb $name" = 'disable ptp' ]; then retire_album; fi
+}
+
+service_request() {
+    owner_dispatch "$1"
+    echo "$reply" >&4
 }
 
 cleanup_service() {
-    if [ -n "$lease_host" ]; then revoke_session listener; fi
+    owner_listener_lost
     rm -f /run/usb-test/control
     rmdir /run/usb-test
     exec 3>&- 4>&-

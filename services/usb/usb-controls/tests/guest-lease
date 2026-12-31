@@ -3,40 +3,21 @@
 [ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
 host=/sys/bus/usb/devices/1-1
 port=/sys/bus/usb/devices/1-0:1.0/usb1-port1/disable
-session=0
-lease_host=
-deadline=0
-
-clock_now() {
-    local uptime unused
-    read -r uptime unused < /proc/uptime
-    now=${uptime%%.*}
-}
-
-# Caller has explicitly requested a change. Capture the new enumeration only
-# after the intentional disconnect/rebind; never renew the original deadline.
-arm_session() {
-    if [ -z "$(cat UDC)" ]; then
-        lease_host=
-        deadline=0
-        return
-    fi
-    lease_host=$(cat "$host/devnum")
-    [ -n "$lease_host" ] || exit 1
-    if [ "$deadline" = 0 ]; then
-        clock_now
-        deadline=$((now + duration))
-        session=$((session + 1))
-    fi
-    echo "LEASE session=$session host=$lease_host deadline=$deadline"
+. /guest-owner
+owner_bound() { [ -n "$(cat UDC)" ]; }
+owner_identity() { cat "$host/devnum"; }
+owner_healthy() { responder_alive; }
+owner_revoked() {
+    if [ "$fault" = cut ] && [ "$1" = disconnect ]; then album_fixture=/fresh.JPG; fi
+    if [ "$1" = expiry ]; then duration=32; fi
 }
 
 retire_export() {
     if [ -d /data ]; then retain_export "lease-$session"; fi
 }
 
-revoke_session() {
-    local name fn reason=$1 old=$lease_host
+owner_stop() {
+    local name fn
     set --
     for name in mtp ptp midi disk keyboard trackpad gamepad; do
         fn=$(function_name "$name")
@@ -54,27 +35,6 @@ revoke_session() {
     [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -z "$responder" ] || exit 1
     retire_export
     if [ -d /album ]; then retire_album; fi
-    lease_host=
-    deadline=0
-    clock_now
-    last_reason=$reason
-    if [ "$fault" = cut ] && [ "$reason" = disconnect ]; then album_fixture=/fresh.JPG; fi
-    if [ "$reason" = expiry ]; then duration=32; fi
-    echo "REVOKED session=$session host=$old reason=$reason at=$now"
-}
-
-check_session() {
-    local current
-    [ -n "$lease_host" ] || return 0
-    clock_now
-    current=$(cat "$host/devnum" 2>/dev/null || :)
-    if [ "$current" != "$lease_host" ]; then
-        revoke_session disconnect
-    elif [ "$now" -ge "$deadline" ]; then
-        revoke_session expiry
-    elif ! responder_alive; then
-        revoke_session responder
-    fi
 }
 
 # Independent observations from the virtual host. No PID 1 change calls here.

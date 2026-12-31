@@ -61,7 +61,7 @@ install -m644 guest-endpoints guest-ptp ptp-wire.py ptp-import.py "$root/"
 install -m644 guest-album ptp_camera.py "$root/"
 mkdir -p "$root/camera"/{ffs,album}
 install -m644 ../local_service.py guest-lease guest-service guest-service.py guest-midi guest-midi.py "$root/"
-install -m644 ../lifecycle.sh guest-backend guest-disk "$root/"
+install -m644 ../lifecycle.sh guest-backend guest-owner guest-disk "$root/"
 install -m644 guest-mtp "$root/guest-mtp"
 install -m755 guest-init "$root/init"
 touch "$root/usb-test-initramfs"
