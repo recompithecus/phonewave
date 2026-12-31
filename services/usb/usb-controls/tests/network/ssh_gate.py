@@ -88,6 +88,10 @@ def enable():
     if not token or state() != 'off' or sockets():
         raise RuntimeError('USB SSH not ready')
     policy(True)
-    marker.write_text(token)
-    if state() != 'active':
-        raise RuntimeError('USB SSH grant interrupted')
+    try:
+        marker.write_text(token)
+        if state() != 'active':
+            raise RuntimeError('USB SSH grant interrupted')
+    except Exception:
+        disable()
+        raise

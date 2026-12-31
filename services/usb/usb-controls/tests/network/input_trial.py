@@ -96,9 +96,11 @@ def exercise(s, controls, address):
     # Fixture only. Same port for UDP so a protocol-wide exception fails.
     grant = service('fixture', address, PORT)
     cmd('nft', '-f', '-', data=grant.enable())
-    check('one-service', seen, True)
-    controls('one service')
-    cmd('nft', '-f', '-', data=grant.revoke())
+    try:
+        check('one-service', seen, True)
+        controls('one service')
+    finally:
+        cmd('nft', '-f', '-', data=grant.revoke())
     s.net.restore_trial()
     record('reverse restore restored exact baseline', cmd('nft', 'list', 'table', 'inet', 'trial').stdout == baseline)
     check('revoked', seen)

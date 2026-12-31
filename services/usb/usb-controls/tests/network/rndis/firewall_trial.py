@@ -54,7 +54,7 @@ def prepare(profile):
     record(
         'USB-only before bind',
         'iifname "usb0" jump usb_only' in local
-        and 'drop' in local
+        and 'drop' in local and 'tcp dport' not in local and 'jump grant_ssh' in local
         and 'tcp dport 22 drop' in table('usb_ssh')
         and not g.exists(),
     )
