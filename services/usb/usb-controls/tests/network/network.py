@@ -142,9 +142,14 @@ def denied():
         'ip daddr '+server_ip,'ip saddr '+phone_ip)) and rules.count('drop')==6
 
 
+def link_rules():
+    return cmd('nft','-n','list','chain','inet','usb_local','link_role').stdout
+
+
 def clean_state():
     if not denied() or sockets() or routes() or profile.exists() or hold.read_text()!=neutral:return False
     if cmd('nft','list','table','inet','trial').stdout!=(root/'baseline').read_text():return False
+    if link_rules()!=(root/'link-baseline').read_text():return False
     if cmd('ss','-Huln4','sport = :67').stdout:return False
     if not link.exists():return True
     lease_file=Path('/run/systemd/netif/leases')/(link/'ifindex').read_text().strip()

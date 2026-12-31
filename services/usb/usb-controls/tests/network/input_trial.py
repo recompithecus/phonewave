@@ -85,7 +85,7 @@ def check(phase, received, exception=False):
 
 def exercise(s, controls, address):
     baseline = cmd('nft', 'list', 'table', 'inet', 'trial').stdout
-    s.net.stamp('baseline', baseline)
+    original = s.net.link_rules()
     seen = listeners()
     owner = s.launch()
     s.request('status', 'ok off')
@@ -102,7 +102,8 @@ def exercise(s, controls, address):
     finally:
         cmd('nft', '-f', '-', data=grant.revoke())
     s.net.restore_trial()
-    record('reverse restore restored exact baseline', cmd('nft', 'list', 'table', 'inet', 'trial').stdout == baseline)
+    record('reverse restore restored exact baseline', s.net.link_rules() == original and
+           cmd('nft', 'list', 'table', 'inet', 'trial').stdout == baseline)
     check('revoked', seen)
     record('SSH remained granted', s.gate.state() == 'active')
     s.request('status', 'ok ssh')

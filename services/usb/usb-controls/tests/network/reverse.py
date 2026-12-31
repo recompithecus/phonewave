@@ -342,6 +342,7 @@ try:
     baseline=snapshot()
     fw=cmd('nft','list','table','inet','trial').stdout
     net.stamp('baseline',fw)
+    net.stamp('link-baseline',net.link_rules())
     rules_before=cmd('nft','list','ruleset').stdout
     controls('baseline')
     cmd('ip','netns','add','outside')
