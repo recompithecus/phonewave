@@ -6,6 +6,7 @@ import socket
 import sys
 import threading
 
+from input_policy import service
 from guest import cmd, lease, links, peer, record
 
 PORT = 18083
@@ -93,9 +94,11 @@ def exercise(s, controls, address):
     check('ssh', seen)
     controls('SSH grant')
     # Fixture only. Same port for UDP so a protocol-wide exception fails.
-    cmd('nft', '-f', '-', data=f'insert rule inet trial input iifname "usb0" tcp dport {PORT} accept\n')
+    grant = service('fixture', address, PORT)
+    cmd('nft', '-f', '-', data=grant.enable())
     check('one-service', seen, True)
     controls('one service')
+    cmd('nft', '-f', '-', data=grant.revoke())
     s.net.restore_trial()
     record('reverse restore restored exact baseline', cmd('nft', 'list', 'table', 'inet', 'trial').stdout == baseline)
     check('revoked', seen)

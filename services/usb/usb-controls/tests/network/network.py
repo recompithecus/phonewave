@@ -26,6 +26,7 @@ def cmd(*args,data=None,check=True):
 # omits the script directory when systemd calls network.py directly.
 sys.path.insert(0, str(kit))
 from usb_link import validate
+from input_policy import role, LINK
 
 
 def require_veth(dev):
@@ -162,7 +163,7 @@ def isolated():
 
 
 def restore_trial():
-    cmd('nft','-f','-',data='destroy table inet trial\n'+(root/'baseline').read_text())
+    cmd('nft','-f','-',data=role(*LINK))
 
 
 def revoke(attempt):
@@ -236,11 +237,11 @@ def prepare():
     stamp('neutral',token)
     until(lambda:(root/'consent').exists())
     if generation()!=token:raise RuntimeError('link changed')
-    cmd('nft','-f','-',data=f'insert rule inet trial input iifname "usb0" ip saddr {gateway} udp sport 67 udp dport 68 accept\n')
+    cmd('nft','-f','-',data=role(f'ip saddr {gateway} udp sport 67 udp dport 68 accept'))
     switch(config)
     until(lambda:addresses()==[phone_ip])
     cmd('ip','route','add',*route)
-    cmd('nft','-f','-',data=f'insert rule inet trial input iifname "usb0" ip saddr {server_ip} ip daddr {phone_ip} tcp sport 8080 ct state established accept\n')
+    cmd('nft','-f','-',data=f'add rule inet usb_local link_role ip saddr {server_ip} ip daddr {phone_ip} tcp sport 8080 ct state established accept\n')
     stamp('active',token)
     signal.pause()
 

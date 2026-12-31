@@ -5,7 +5,7 @@ import select
 import subprocess as sp
 import sys
 
-from input_policy import INPUT
+from input_policy import INPUT, USB
 
 if (os.geteuid() != 0 or Path('/proc/1/comm').read_text().strip() != 'systemd'
         or Path('/usb-test-initramfs').exists()
@@ -83,7 +83,7 @@ def lease(phase):
 
 
 def policy():
-    rules = f'''destroy table inet trial
+    rules = USB + f'''destroy table inet trial
     table inet trial {{
 {INPUT}      chain forward {{
         type filter hook forward priority filter; policy drop;
@@ -94,10 +94,10 @@ def policy():
     if Path('/sys/class/net/usb0').exists():
         raise RuntimeError('policy must precede USB creation')
     cmd('nft', '-f', '-', data=rules)
-    chain = cmd('nft', '-n', 'list', 'chain', 'inet', 'trial', 'input').stdout
+    chain = cmd('nft', '-n', 'list', 'table', 'inet', 'usb_local').stdout
     print('PRE-USB', chain, flush=True)
     record('USB default deny before peer activation',
-           'iifname "usb0" drop' in chain and 'meta nfproto 2 udp dport 67 accept' in chain)
+           'jump usb_only' in chain and 'drop' in chain and 'tcp dport' not in chain and 'meta nfproto 2 udp dport 67 accept' in chain)
 
 
 def ssh_cmd(ns, host, key='allowed'):

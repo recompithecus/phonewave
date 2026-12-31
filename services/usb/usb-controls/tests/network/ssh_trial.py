@@ -168,4 +168,4 @@ def scenario(controls):
     request('disable ssh', 'ok off')
     owner.terminate()
     record('SSH owner stopped cleanly', owner.wait(5) == 0 and not control.exists())
-    cmd('nft', '-f', '-', data='destroy table inet broad\ndestroy table inet usb_ssh\n')
+    cmd('nft', '-f', '-', data='destroy table inet broad\n')

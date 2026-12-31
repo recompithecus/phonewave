@@ -141,7 +141,7 @@ def detach(mode,server):
     until(lambda:servers()==(1,0) and addresses()==[legacy])
     addr=lease(mode)
     cmd(*pc,'ip','addr','add',addr+'/24','dev','end')
-    ssh_check(mode+' restored','usb0',True)
+    ssh_check(mode+' restored','usb0',False)
     record(mode+' restored routes and firewall',snapshot()==baseline and cmd('nft','list','ruleset').stdout==rules_before)
     controls(mode+' restored')
 
@@ -337,7 +337,7 @@ try:
         ssh_trial.scenario(controls)
     finally:
         if ssh_trial.owner_log.exists(): print(ssh_trial.owner_log.read_text())
-    ssh_check('baseline','usb0',True)
+    ssh_check('baseline','usb0',False)
     assert guard[-1]
     baseline=snapshot()
     fw=cmd('nft','list','table','inet','trial').stdout

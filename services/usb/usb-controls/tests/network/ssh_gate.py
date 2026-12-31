@@ -4,11 +4,14 @@ from pathlib import Path
 
 # Import verifies the boot marker, systemd, synthetic topology and veth kinds.
 import network as net
+from input_policy import service
 
 marker = Path('/run/ssh-grant')
 peer = IPv4Address(Path('/run/ssh-peer').read_text())
 if peer not in IPv4Network('172.16.42.0/24') or not 10 <= int(peer) % 256 <= 29:
     raise SystemExit('unexpected synthetic peer')
+
+admission = service('ssh', peer, 22)
 
 # Include mapped addresses for a dual-stack listening socket. Never select
 # unrelated SSH sessions by port alone, nor all traffic on either host.
@@ -34,7 +37,8 @@ def policy(opened):
             ip6 saddr fd42::2 ip6 daddr fd42::1 accept'''
         outgoing = f'''ip daddr {peer} ip saddr 172.16.42.1 accept
             ip6 daddr fd42::2 ip6 saddr fd42::1 accept'''
-    net.cmd('nft', '-f', '-', data=f'''destroy table inet usb_ssh
+    update = admission.enable() if opened else admission.revoke()
+    net.cmd('nft', '-f', '-', data=update + f'''destroy table inet usb_ssh
     table inet usb_ssh {{
         chain check_in {{
             {incoming}
@@ -59,6 +63,9 @@ def policy(opened):
 def state():
     rules = net.cmd('nft', '-n', 'list', 'table', 'inet', 'usb_ssh').stdout
     if not all(item in rules for item in ('jump check_in', 'jump check_out', 'hook input', 'hook output')):
+        return 'isolated'
+    listing = net.cmd('nft', '-n', 'list', 'chain', 'inet', 'usb_local', 'grant_ssh').stdout
+    if not admission.matches(listing, marker.exists()):
         return 'isolated'
     if not marker.exists():
         return 'off' if 'ip saddr' not in rules and 'ip6 saddr' not in rules else 'isolated'
