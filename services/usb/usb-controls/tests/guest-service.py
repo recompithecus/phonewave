@@ -33,7 +33,7 @@ elif sys.argv[1] == 'serve-dual':
     serve(RUNTIME, relay, capabilities=('ssh', 'forward'))
 elif sys.argv[1] == 'serve-retained':
     drop(65534)
-    serve(RUNTIME, relay, capabilities=('midi',))
+    serve(RUNTIME, relay, capabilities=('mtp',) if os.path.isfile('/retained-mtp') else ('midi',))
 elif sys.argv[1] == 'serve':
     drop(65534)
     serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi', 'ptp'))

@@ -12,6 +12,13 @@ trap 'echo USB-GUEST-FAILED; dmesg | tail -40; poweroff -f' EXIT
 grep -qw retained_base /proc/cmdline || exit 1
 set -- /sys/class/net/*
 [ "$#" = 1 ] && [ "$1" = /sys/class/net/lo ] || exit 1
+optional=midi
+if [ -f /retained-mtp ]; then
+    grep -qw retained_mtp /proc/cmdline || exit 1
+    optional=mtp
+elif grep -qw retained_mtp /proc/cmdline; then
+    exit 1
+fi
 . /load
 set -- /sys/class/udc/*
 [ "$#" = 1 ] && [ "$1" = /sys/class/udc/dummy_udc.0 ] && [ -e "$1" ] || exit 1
@@ -72,8 +79,9 @@ echo 250 > configs/c.1/MaxPower
 . /guest-lease
 . /guest-service
 fault=no
-owner_bound() { [ -L configs/c.1/midi.trial ]; }
-allowed() { [ "$1" = midi ]; }
+optional_fn=$(function_name "$optional")
+owner_bound() { [ -L "configs/c.1/$optional_fn" ]; }
+allowed() { [ "$1" = "$optional" ]; }
 base_ids() {
     stat -c %i configs/c.1 functions functions/rndis.usb0 functions/acm.GS0 \
         configs/c.1/rndis.usb0 configs/c.1/acm.GS0 os_desc/c.1
@@ -85,7 +93,7 @@ base_ok() {
     [ os_desc/c.1 -ef configs/c.1 ] || return 1
     for path in functions/* configs/c.1/*; do
         [ -L "$path" ] || [ "${path%/*}" = functions ] || continue
-        case ${path##*/} in rndis.usb0|acm.GS0|midi.trial) ;; *) return 1 ;; esac
+        case ${path##*/} in rndis.usb0|acm.GS0|"$optional_fn") ;; *) return 1 ;; esac
         [ "configs/c.1/${path##*/}" -ef "functions/${path##*/}" ] || return 1
     done
 }
@@ -96,7 +104,7 @@ remove() {
     esac
     remove_function "$1"
 }
-owner_stopped() { base_ok && absent midi && [ "$(cat UDC)" = dummy_udc.0 ] && [ -e "$host/devnum" ]; }
+owner_stopped() { base_ok && absent "$optional" && [ -z "$responder" ] && [ "$(cat UDC)" = dummy_udc.0 ] && [ -e "$host/devnum" ]; }
 base_drivers() {
     local i=0 driver path
     for driver in rndis_host rndis_host cdc_acm cdc_acm; do
@@ -157,6 +165,11 @@ service_client() {
     probe regrant
     kill -KILL "$listener"
 }
+if [ "$optional" = mtp ]; then
+    . /guest-mtp
+    . /retained-mtp
+    exit 1
+fi
 base_ok
 connect
 supervise_service retained
