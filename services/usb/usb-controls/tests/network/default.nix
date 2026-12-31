@@ -12,7 +12,7 @@ let
   # Read the actual guest controls, not copies in this test directory.
   files = [
     ./guest.py ./network.py ./reverse.py ./reverse-action
-    ../guest-owner ../guest-reverse ../guest-service.py ../../local_service.py
+    ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
   ];
 in
 pkgs.testers.runNixOSTest {
