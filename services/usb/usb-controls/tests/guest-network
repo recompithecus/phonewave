@@ -3,10 +3,15 @@ set -euo pipefail
 [[ $EUID == 0 && $# == 0 && $(< /proc/1/comm) == systemd && $(< /proc/sys/kernel/hostname) == phone ]]
 [[ ! -e /usb-test-initramfs && " $(< /proc/cmdline) " == *' scratch_usb_net=1 '* ]]
 [[ ${BASH_SOURCE[1]:-} == "/etc/usb-test/guest-$capability" ]]
-[[ $capability == reverse || $capability == ssh || $capability == forward ]]
-[[ $action == "/etc/usb-test/$capability-action" ]]
+if [[ $capability != dual ]]; then
+    [[ $capability == reverse || $capability == ssh || $capability == forward ]]
+    [[ $action == "/etc/usb-test/$capability-action" && -x $action ]]
+    owner_revoked() { :; }
+    network_check() { check_session; }
+    network_request() { network_dispatch "$1"; }
+    network_cleanup() { network_stop; }
+fi
 . /etc/usb-test/guest-owner
-[[ -x $action ]]
 
 
 # Preserve the exit status and reject extra lines, including blank lines.
@@ -27,7 +32,6 @@ owner_identity() { read_hook identity; }
 owner_healthy() { [[ $(read_hook state) == active ]]; }
 owner_known() { [[ $1 == "$capability" ]]; }
 owner_bound() { return 0; }
-owner_revoked() { :; }
 
 owner_status() {
     case $(read_hook state) in
@@ -80,9 +84,6 @@ network_stop() {
     if [[ $cleanup_pending != no ]]; then rc=1; fi
 }
 
-network_check() { check_session; }
-network_request() { network_dispatch "$1"; }
-network_cleanup() { network_stop; }
 
 finish() {
     local rc=$?

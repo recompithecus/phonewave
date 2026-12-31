@@ -317,6 +317,15 @@ try:
     guard=protected()
     (root/'ssh-peer').write_text(addr)
     (root/'forward-peer').write_text(addr)
+    if sys.argv[1:] == ['dual']:
+        import dual_trial
+        try:
+            dual_trial.scenario(controls)
+        finally:
+            for name in ('forward-events', 'dual-owner.log'):
+                if (root/name).exists(): print((root/name).read_text())
+        Path('/run/cases.json').write_text(json.dumps(cases))
+        sys.exit(0)
     import forward_trial
     try:
         forward_trial.scenario(controls)
