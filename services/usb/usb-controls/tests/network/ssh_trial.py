@@ -52,7 +52,9 @@ def launch():
 def streams(label):
     flows = []
     for host in hosts:
-        ssh = ssh_cmd('usb0', host)
+        ssh = ssh_cmd('usb0', host, gate.listener.key)
+        if gate.listener.port != 22:
+            ssh[-1:-1] = ['-p', str(gate.listener.port)]
         client = start(*ssh[:-1], '-oServerAliveInterval=1', '-oServerAliveCountMax=2', ssh[-1],
                        'python3 -u /run/ssh-echo.py')
         echo(client, f'SSH {label} live {host}', 'test')
@@ -70,18 +72,18 @@ def stall(flows):
     # Hold only USB SSH payload in the simulated computer, not on the phone.
     cmd(*peer('usb0'), 'nft', '-f', '-', data='''table inet stall {
         chain out { type filter hook output priority -100; policy accept;
-            tcp dport 22 tcp flags & rst != rst drop
+            tcp dport PORT tcp flags & rst != rst drop
         }
         chain in { type filter hook input priority -100; policy accept;
-            tcp sport 22 tcp flags & rst != rst drop
+            tcp sport PORT tcp flags & rst != rst drop
         }
-    }''')
+    }'''.replace('PORT', str(gate.listener.port)))
     push.touch()
     for client in flows:
         client.stdin.write('stale-up\n')
         client.stdin.flush()
     net.until(lambda: pending(gate.sockets()) and pending(
-        cmd(*peer('usb0'), 'ss', '-Hnt', 'dport', '=', ':22').stdout.splitlines()))
+        cmd(*peer('usb0'), 'ss', '-Hnt', 'dport', '=', f':{gate.listener.port}').stdout.splitlines()))
     record('SSH queued both directions on both families', True)
 
 

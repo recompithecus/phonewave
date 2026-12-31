@@ -4,6 +4,7 @@ from pathlib import Path
 
 # Import verifies the boot marker, systemd, synthetic topology and veth kinds.
 import network as net
+import ssh_listener as listener
 from input_policy import service, DEVICE
 from usb_input import remaining_ms, lease_set, member
 from lease_readback import membership, boot_ns
@@ -13,21 +14,11 @@ peer = IPv4Address(Path('/run/ssh-peer').read_text())
 if peer not in IPv4Network('172.16.42.0/24') or not 10 <= int(peer) % 256 <= 29:
     raise SystemExit('unexpected synthetic peer')
 
-admission = service('ssh', peer, 22)
-
-# Include mapped addresses for a dual-stack listening socket. Never select
-# unrelated SSH sessions by port alone, nor all traffic on either host.
-pairs = (('-4', '172.16.42.1', str(peer)), ('-6', '[fd42::1]', '[fd42::2]'),
-         ('-6', '[::ffff:172.16.42.1]', f'[::ffff:{peer}]'))
+admission = service('ssh', peer, listener.port)
 
 
-def sockets(destroy=False):
-    rows = []
-    for family, local, remote in pairs:
-        options = ['-K'] if destroy else []
-        result = net.cmd('ss', family, '-Hnt', *options, 'src', local, 'dst', remote, 'sport', '=', ':22')
-        rows.extend(result.stdout.splitlines())
-    return list(dict.fromkeys(row for row in rows if row.startswith('ESTAB')))
+def sockets():
+    return listener.sockets(peer)
 
 
 def policy(deadline=None):
@@ -60,11 +51,11 @@ def policy(deadline=None):
         }}
         chain inbound {{
             type filter hook input priority -310; policy accept;
-            iifname "usb0" tcp dport 22 jump check_in
+            {listener.extra_input}iifname "usb0" tcp dport {listener.port} jump check_in
         }}
         chain outbound {{
             type filter hook output priority -310; policy accept;
-            oifname "usb0" tcp sport 22 jump check_out
+            oifname "usb0" tcp sport {listener.port} jump check_out
         }}
     }}\n''' + guard)
 
@@ -87,10 +78,10 @@ def state():
         return 'isolated'
     local, guard = timers()
     if not marker.exists():
-        if local or guard:
+        if local or guard or not listener.clean():
             return 'isolated'
         return 'off' if 'ip saddr' not in rules and 'ip6 saddr' not in rules else 'isolated'
-    if not local or not guard or local[0] != guard[0]:
+    if not listener.ready() or not local or not guard or local[0] != guard[0]:
         return 'isolated'
     if rules.count('iifname @live_guard ') != 2 or rules.count('oifname @live_guard ') != 2:
         return 'isolated'
@@ -103,7 +94,7 @@ def state():
 def disable():
     policy()
     marker.unlink(missing_ok=True)
-    sockets(destroy=True)
+    listener.stop(peer)
     if sockets() or state() != 'off':
         raise RuntimeError('USB SSH cleanup incomplete')
 
@@ -113,6 +104,7 @@ def enable(deadline):
     if not token or state() != 'off' or sockets():
         raise RuntimeError('USB SSH not ready')
     try:
+        listener.start()
         policy(deadline)
         remaining_ms(deadline, boot_ns())
         marker.write_text(token)
