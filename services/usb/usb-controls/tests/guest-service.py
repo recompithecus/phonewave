@@ -31,6 +31,9 @@ elif sys.argv[1] == 'serve-forward':
 elif sys.argv[1] == 'serve-dual':
     drop(65534)
     serve(RUNTIME, relay, capabilities=('ssh', 'forward'))
+elif sys.argv[1] == 'serve-retained':
+    drop(65534)
+    serve(RUNTIME, relay, capabilities=('midi',))
 elif sys.argv[1] == 'serve':
     drop(65534)
     serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi', 'ptp'))

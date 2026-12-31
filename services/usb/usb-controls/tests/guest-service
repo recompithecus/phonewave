@@ -57,7 +57,9 @@ supervise_service() {
     mkfifo -m 600 /run/requests /run/replies
     exec 3<>/run/requests 4<>/run/replies
     rm /run/requests /run/replies
-    python3 -BS /guest-service.py serve <&4 >&3 3>&- 4>&- &
+    local mode=serve
+    if [ -f /retained-base ]; then mode=serve-retained; fi
+    python3 -BS /guest-service.py "$mode" <&4 >&3 3>&- 4>&- &
     listener=$!
     service_client "$1" 3>&- 4>&- &
     client=$!
