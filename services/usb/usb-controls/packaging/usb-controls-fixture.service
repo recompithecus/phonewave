@@ -1,0 +1,25 @@
+[Unit]
+Description=Disposable USB controller fixture (no USB hardware)
+
+[Service]
+Type=exec
+User=usb-controls
+Group=usb-controls
+RuntimeDirectory=usb-controls-fixture
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/lib/usb-controls/fixture-service
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+InaccessiblePaths=-/sys/kernel/config
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+KillMode=control-group
+Restart=no

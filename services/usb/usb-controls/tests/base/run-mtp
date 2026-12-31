@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./mtp-files
+python3 ../ramdisk-modules.py "$modules" "$root" configfs libcomposite dummy_hcd \
+    usb_f_rndis usb_f_acm usb_f_fs rndis_host cdc-acm
+install -m644 retained-mtp "$root/"
+boot_guest 'usb_dummy_test retained_base retained_mtp'
+[[ $(grep -c '^ROW ' "$work/log") == 4 ]]
+grep -q '^PASS isolation pid=' "$work/log"
+grep -q '^PASS MTP: upload, exported bytes and download agree' "$work/log"
+grep -q '^PASS-retained-mtp-clean' "$work/log"
