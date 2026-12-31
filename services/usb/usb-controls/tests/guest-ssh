@@ -1,0 +1,4 @@
+# Bash. Fixed SSH-only entry point. Short lease only for this test VM.
+set -euo pipefail
+readonly capability=ssh action=/etc/usb-test/ssh-action duration=12
+. /etc/usb-test/guest-network

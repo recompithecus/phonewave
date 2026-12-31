@@ -1,0 +1,30 @@
+# Sourced by the guarded guest only. The composite readiness case covers MTP ep3.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+
+endpoint_fault() {
+    local kind=$1 fault=$2
+    if [ "$kind" = mtp ]; then
+        new_export
+        cat /expected > /data/export/preserved
+    else
+        new_album
+    fi
+    if change enable "$kind"; then echo "unexpected bind $kind $fault"; exit 1; fi
+    [ "$rejected_endpoint" = "$kind:/ffs/$fault" ] && [ "$responder_status" = 0 ] || exit 1
+    [ -z "$responder$responder_kind$lease_host" ] && [ "$deadline" = 0 ] || exit 1
+    probe_mtp_absent
+    if [ "$kind" = mtp ]; then
+        retain_export "$fault"
+        cmp /expected "/retained-$fault/export/preserved"
+    else
+        retire_album
+    fi
+    ptp_absent
+    echo "PASS rollback $kind $fault: rejected unbound, reaped, unmounted, unlinked, bytes intact"
+}
+
+endpoint_matrix() {
+    local ep
+    for ep in ep0 ep1 ep2; do endpoint_fault mtp "$ep"; done
+    for ep in ep0 ep1 ep2 ep3; do endpoint_fault ptp "$ep"; done
+}
