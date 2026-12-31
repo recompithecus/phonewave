@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+args=(--impure -f guest.nix)
+nix build --dry-run --no-link "${args[@]}" 2>&1 | tee "$work/plan"
+# Never compile the VM stack. Only the pinned responder and its source
+# fetch are permitted, and only for the reviewed source and version.
+if grep -E '\.drv$' "$work/plan" | grep -Ev '/([a-z0-9]{32}-(source|umtprd-unstable-c79faa2))\.drv$'; then
+    exit 1
+fi
+nix build -L --no-link --max-jobs 1 --builders '' "${args[@]}"
+paths=$(nix eval --raw "${args[@]}" --apply 'xs: builtins.concatStringsSep " " (map (x: x.outPath) xs)')
+echo "$paths"
+read -r kernel modules qemu busybox xz cpio python systemd libc mtp responder gp pillow <<< "$paths"
+export PATH="$python/bin:$xz/bin:$cpio/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
+timeout 10 "$busybox/bin/busybox" sh ./disk-readiness
+timeout 60 ./offline
+timeout 30 python3 service-fixture.py
+root=$work/root
+mkdir -p "$root"/{bin,proc,sys,dev,run,etc,tmp}
+cp "$busybox/bin/busybox" "$root/bin/"
+for cmd in sh env stat touch mount grep cat insmod sleep basename readlink dd cmp chmod mkdir ln rm rmdir dmesg tail poweroff umount sed timeout mv chown mkfifo; do
+    ln -s busybox "$root/bin/$cmd"
+done
+# No daemons or USB clients run on the build host. Ask the loader only
+# for the pinned binaries' shared libraries and copy them into the ramdisk.
+loader=$libc/lib/ld-linux-x86-64.so.2
+install -D "$loader" "$root$loader"
+# libmtp converts between UTF-8 and MTP UTF-16 filenames via iconv.
+install -D "$libc/lib/gconv/gconv-modules" "$root/gconv/gconv-modules"
+install -D "$libc/lib/gconv/UTF-16.so" "$root/gconv/UTF-16.so"
+mkdir -p "$root/sandbox"/{ffs,data}
+install -D "$loader" "$root/sandbox$loader"
+install -m555 "$responder/bin/umtprd" "$root/sandbox/umtprd"
+"$loader" --list "$responder/bin/umtprd" > "$work/libs"
+while read -r soname arrow path rest; do
+    if [[ $arrow == "=>" ]]; then install -D "$path" "$root/sandbox$path"; fi
+done < "$work/libs"
+for binary in "$python/bin/python3" "$systemd/bin/udevadm" "$mtp/bin/mtp-"{sendfile,getfile}; do
+    install -D "$binary" "$root$binary"
+    ln -s "$binary" "$root/bin/${binary##*/}"
+    "$loader" --list "$binary" > "$work/libs"
+    while read -r soname arrow path rest; do
+        if [[ $arrow == "=>" ]]; then install -D "$path" "$root$path"; fi
+    done < "$work/libs"
+done
+stdlib=$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
+"$loader" --list "$stdlib"/lib-dynload/_ctypes.*.so > "$work/libs"
+while read -r soname arrow path rest; do
+    if [[ $arrow == "=>" ]]; then install -D "$path" "$root$path"; fi
+done < "$work/libs"
+mkdir -p "$root$stdlib"
+(cd "$stdlib" && tar --mode=u+rwX --exclude=__pycache__ --exclude=site-packages --exclude=test -cf - .) | tar -C "$root$stdlib" -xf -
+source=$(nix eval --raw "${args[@]}" --apply 'xs: (builtins.elemAt xs 10).src.outPath')
+install -m644 "$source/tests/mtp_host.py" guest-publication.py "$root/"
+install -m644 ../mtp_config.py guest-launch.py guest-inspect.py "$root/"
+source ./guest-camera-files
+install -m644 guest-endpoints guest-ptp ptp-wire.py ptp-import.py "$root/"
+install -m644 guest-album ptp_camera.py "$root/"
+mkdir -p "$root/camera"/{ffs,album}
+install -m644 ../local_service.py guest-lease guest-service guest-service.py guest-midi guest-midi.py "$root/"
+install -m644 ../lifecycle.sh guest-backend guest-owner guest-disk "$root/"
+install -m644 guest-mtp "$root/guest-mtp"
+install -m755 guest-init "$root/init"
+touch "$root/usb-test-initramfs"
+python3 guest-files.py "$modules" "$root"
+(cd "$root" && find . -print0 | cpio -o --null -H newc --owner=0:0) > "$work/initrd"
+timeout 290 "$qemu/bin/qemu-system-x86_64" -accel tcg -cpu max -m 512 -nodefaults \
+    -no-user-config -display none -serial stdio -monitor none -nic none -no-reboot \
+    -kernel "$kernel/bzImage" -initrd "$work/initrd" \
+    -append 'console=ttyS0 panic=1 quiet usb_dummy_test' | tee "$work/serial"
+grep -q '^USB-GUEST-PASS' "$work/serial"
+python3 guest-input.py "$work/serial"
