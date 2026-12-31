@@ -1,0 +1,4 @@
+# Bash. Fixed reverse-only test entry point.
+set -euo pipefail
+readonly capability=reverse action=/etc/usb-test/reverse-action duration=32
+. /etc/usb-test/guest-network

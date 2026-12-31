@@ -1,0 +1,34 @@
+#!/usr/bin/env sh
+# Use the same shell hooks as the two USB owners, without loading guest code.
+set -eu
+. "${0%/*}/../dispatch.sh"
+owner_linked() {
+    case $1 in
+        disk|mtp|midi) return 0 ;;
+        keyboard|ptp) return 1 ;;
+        broken) return 2 ;;
+        *) return 127 ;;
+    esac
+}
+expect() {
+    local expected=$1 actual
+    shift
+    actual=$(ordered_status "$@")
+    [ "$actual" = "$expected" ] || { echo "expected $expected, got $actual" >&2; exit 1; }
+}
+expect 'ok off'
+expect 'ok off' keyboard ptp
+expect 'ok disk,mtp,midi' disk keyboard mtp midi ptp
+expect 'ok mtp,disk' mtp disk
+expect failed broken
+expect failed disk unknown mtp
+owner_status() { ordered_status disk broken; }
+owner_known() { :; }
+owner_ready() { :; }
+owner_plan() { plan=change; }
+owner_change() { :; }
+for command in status 'enable disk'; do
+    owner_dispatch "$command"
+    [ "$reply" = failed ]
+done
+echo 'PASS ordered USB status: off, fixed order, absent, failed observation and dispatch'

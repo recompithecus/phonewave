@@ -1,0 +1,47 @@
+# Bash. Independent records for the two fixed guest actions.
+declare -A sessions=([ssh]=0 [forward]=0) hosts=([ssh]='' [forward]='')
+declare -A deadlines=([ssh]=0 [forward]=0) cleanup=([ssh]=no [forward]=no)
+
+# Bind the shared owner variables directly to one record. No copy-back window
+# if the exit trap runs during enable or cleanup.
+with_record() {
+    local capability=$1 action=/etc/usb-test/$1-action
+    local -n session="sessions[$1]" lease_host="hosts[$1]"
+    local -n deadline="deadlines[$1]" cleanup_pending="cleanup[$1]"
+    shift
+    "$@"
+}
+
+network_check() {
+    with_record ssh check_record
+    with_record forward check_record
+}
+
+network_cleanup() {
+    with_record ssh network_stop
+    with_record forward network_stop
+}
+
+owner_revoked() { echo "CLOSED $capability $1"; }
+
+network_request() {
+    local ssh_status forward_status
+    case $1 in
+        'enable ssh'|'disable ssh') with_record ssh network_dispatch "$1" ;;
+        'enable forward'|'disable forward') with_record forward network_dispatch "$1" ;;
+        status)
+            with_record ssh network_dispatch status
+            ssh_status=$reply
+            with_record forward network_dispatch status
+            forward_status=$reply
+            case "$ssh_status:$forward_status" in
+                'ok off:ok off') reply='ok off' ;;
+                'ok ssh:ok off') reply='ok ssh' ;;
+                'ok off:ok forward') reply='ok forward' ;;
+                'ok ssh:ok forward') reply='ok ssh forward' ;;
+                *) reply=failed ;;
+            esac ;;
+        *) reply=invalid ;;
+    esac
+    echo "DEADLINES ${deadlines[ssh]} ${deadlines[forward]}"
+}
