@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import select
 import signal
+import socket
 import subprocess as sp
 import sys
 import time
@@ -99,15 +100,32 @@ def resolve(phase, enabled):
     record(phase + ' isolated DNS', result.stdout.strip() == '192.0.2.2' if enabled else 'gaierror' in result.stderr)
 
 
+def trace_v6(trace):
+    while select.select([trace], [], [], 0)[0]:
+        packet, info = trace.recvfrom(256)
+        if packet[12:14] == b'\x86\xdd' and info[0] in ('usb0', 'uplink'):
+            print('IPv6',info[0],info[2],socket.inet_ntop(10,packet[22:38]),
+                  socket.inet_ntop(10,packet[38:54]),packet[20],packet[54:68].hex())
+    for prefix in [[], pc, peer('uplink')]:
+        for part in ['route', 'neigh', 'addr']:
+            print(prefix, part, cmd(*prefix, 'ip', '-6', part).stdout)
+    for dev in ['all','usb0','uplink']:
+        print(dev,'forwarding',Path('/proc/sys/net/ipv6/conf',dev,'forwarding').read_text())
+
+
 def live(label):
     flows = []
     for index, target in enumerate(('uplink.test.', destinations[1])):
+        trace = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
         flow = start(*isolated(), sys.executable, '-c', client_code, target)
         tag = f'{label}-{index}'
         flow.stdin.write(tag + '\n')
         flow.stdin.flush()
         reply = flow.stdout.readline().strip() if select.select([flow.stdout], [], [], 3)[0] else 'deadline'
         print('FORWARD', label, target, repr(reply), 'exit', flow.poll())
+        if index or reply != translated[index] + ' ' + tag:
+            trace_v6(trace)
+        trace.close()
         if reply != translated[index] + ' ' + tag:
             print(gate.installed(), cmd('ip', '-n', 'usb0', 'route').stdout)
         record(f'{label} translated {target}', reply == translated[index] + ' ' + tag)
