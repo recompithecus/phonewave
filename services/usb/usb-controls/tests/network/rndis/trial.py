@@ -133,9 +133,10 @@ def prepare_synthetic():
 
 
 if (not __debug__ or Path(__file__).resolve() != Path('/etc/usb-test/trial.py')
-        or sys.argv[1:] not in ([], ['input-only'], ['scoped'], ['trusted'])):
+        or sys.argv[1:] not in ([], ['input-only'], ['scoped'], ['trusted'], ['trusted', 'parallel'])):
     raise SystemExit('requires guarded RNDIS trial')
-profile = sys.argv[1] if len(sys.argv) == 2 else None
+parallel_login = sys.argv[1:] == ['trusted', 'parallel']
+profile = sys.argv[1] if len(sys.argv) >= 2 else None
 compat = profile in ('scoped', 'trusted')
 if compat:
     from firewall_trial import prepare
@@ -149,7 +150,11 @@ Path('/run/synthetic-topology').touch(exist_ok=False)
 Path('/run/ssh-peer').write_text(addr)
 import ssh_trial as s
 
+assert parallel_login == (s.gate.listener.port != 22)
 s.net.install()
+if parallel_login:
+    from usb_unit import install
+    install()
 s.gate.disable()
 assert s.gate.state() == 'off'
 if not compat:
@@ -162,14 +167,27 @@ wireless = start(sys.executable, '-c', CLIENT, '192.0.2.2')
 guard = protected()
 controls('initial')
 if profile is not None:
-    if compat:
-        from firewall_trial import exercise
-    else:
-        from input_trial import exercise
-    exercise(s, controls, addr)
-    Path('/run/cases.json').write_text(json.dumps(cases))
-    for p in procs:
-        p.terminate()
+    try:
+        if parallel_login:
+            from unit_trial import exercise
+            from pty_trial import exercise_pty
+            exercise(s, controls)
+            exercise_pty(s, controls)
+        else:
+            if compat:
+                from firewall_trial import exercise
+            else:
+                from input_trial import exercise
+            exercise(s, controls, addr)
+        Path('/run/cases.json').write_text(json.dumps(cases))
+    finally:
+        if parallel_login:
+            import usb_unit as unit
+            print(s.owner_log.read_text() if s.owner_log.exists() else 'no owner')
+            print(cmd('journalctl','-u',unit.unit,'-n','20','--no-pager').stdout)
+            print('FINAL SOCKETS', unit.sockets())
+        for p in procs:
+            p.terminate()
     sys.exit(0)
 owner = s.launch()
 print('CONTINUOUS', owner.pid)
