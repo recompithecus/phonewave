@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+import os
+import unittest
+
+from transfer_fixture import TransferFixture
+
+
+class Transfer(TransferFixture):
+    def absent(self):
+        self.assertFalse(os.path.lexists(self.link))
+        self.assertFalse(os.path.lexists(self.function))
+
+    def test_cycle(self):
+        other = self.function.parent / 'hid.input'
+        other.mkdir()
+        (self.link.parent / other.name).symlink_to(other)
+        self.invoke()
+        self.invoke()
+        self.assertEqual(self.link.resolve(), self.function)
+        lines = self.config.read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith('storage')],
+                         [f'storage "{self.export}" "Transfer" "rw"'])
+        self.assertIn('usb_functionfs_mode 0x1', lines)
+        self.assertIn(f'usb_dev_path "{self.function}/ep0"', lines)
+        data = self.export / 'received'
+        data.write_bytes(b'test')
+        self.invoke()
+        self.assertEqual(data.read_bytes(), b'test')
+        escape = self.export / 'escape'
+        escape.symlink_to(data)
+        self.invoke(refused=True)
+        escape.unlink()
+        self.export.rename(self.parent / 'original')
+        self.export.mkdir(mode=0o700)
+        self.invoke(refused=True)
+        self.export.rmdir()
+        (self.parent / 'original').rename(self.export)
+        del self.env['USB_CONTROLS_EXPORT']
+        self.invoke('remove')
+        self.invoke('remove')
+        self.absent()
+        self.assertEqual(data.read_bytes(), b'test')
+        self.assertEqual((self.link.parent / other.name).resolve(), other)
+        self.assertEqual((self.gadget / 'UDC').read_bytes(), b'')
+
+    def test_guard(self):
+        self.assertIn('PTP unsupported', self.invoke(capability='ptp', refused=True))
+        self.env['USB_CONTROLS_OFFLINE'] = '0'
+        self.invoke(refused=True)
+        self.env['USB_CONTROLS_OFFLINE'] = '1'
+        (self.gadget / 'UDC').write_bytes(b'bound')
+        self.invoke(refused=True)
+        self.absent()
+
+    def test_restrict_export(self):
+        other = self.parent / 'outside'
+        other.mkdir(mode=0o700)
+        for path in ('', self.gadget, other):
+            self.env['USB_CONTROLS_EXPORT'] = str(path)
+            self.invoke(refused=True)
+        self.env['USB_CONTROLS_EXPORT'] = str(self.export)
+        self.export.chmod(0o755)
+        self.invoke(refused=True)
+        self.export.chmod(0o700)
+        (self.export / 'unexpected').touch()
+        self.invoke(refused=True)
+        (self.export / 'unexpected').unlink()
+        (self.export / 'escape').symlink_to(other)
+        self.invoke(refused=True)
+        (self.export / 'escape').unlink()
+        self.export.rmdir()
+        self.export.symlink_to(other)
+        self.invoke(refused=True)
+        self.absent()
+
+    def test_existing_resources(self):
+        self.function.mkdir()
+        self.invoke(refused=True)
+        self.invoke('remove', refused=True)
+        self.function.rmdir()
+        self.link.touch()
+        self.invoke(refused=True)
+        self.assertTrue(self.link.is_file())
+        self.link.unlink()
+        self.invoke()
+        (self.function / 'umtprd.conf.d').mkdir()
+        self.invoke(refused=True)
+        self.invoke('remove', refused=True)
+        self.assertTrue(self.link.is_symlink())
+        self.assertTrue(self.config.is_file())
+
+
+unittest.main()
