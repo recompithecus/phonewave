@@ -102,7 +102,8 @@ def reload(phase):
     before = table('nixos-fw')
     prev = table('nixos-fw', True)
     def held():
-        return [snapshot(table(n, True), phase == 'granted') for n in ('usb_local', 'usb_ssh')]
+        return [snapshot(cmd('nft', '-a', 'list', 'table', 'inet', n).stdout, phase == 'granted')
+                for n in ('usb_local', 'usb_ssh')]
     saved = held()
     old = prior.read_bytes()
     count = events.read_text().count('PASS ')
@@ -163,6 +164,9 @@ def expire(s, owner, addr):
     fixture = service('fixture', addr, 18083)
     s.request('enable ssh', 'ok ssh')
     initial = s.gate.timers()
+    lease = [row for row in s.owner_log.read_text().splitlines() if row.startswith('LEASE ')][-1]
+    deadline = int(lease.split('deadline=')[1])
+    print('RESERVED', deadline, boot_ns(), initial, flush=True)
     s.request('status', 'ok ssh')
     s.request('enable ssh', 'ok ssh')
     owner.send_signal(signal.SIGSTOP)
@@ -171,6 +175,7 @@ def expire(s, owner, addr):
         def stopped():
             return 'State:\tT (stopped)' in status.read_text()
         s.net.until(stopped)
+        fixture_start = boot_ns()
         cmd('nft', '-f', '-', data=fixture.enable('usb0', 20000))
         def other():
             return s.gate.live('usb_local', 'live_grant_fixture')
@@ -183,12 +188,12 @@ def expire(s, owner, addr):
         record('repeat did not refresh either SSH timer', all(
             a[0] == b[0] and b[1] < a[1] for a,b in zip(initial, pair, strict=True)))
         record('dual timer budget', all(0 < b[1] <= b[0] <= 12000 for b in pair))
-        time.sleep(max(b[1] for b in pair)/1000 + .25)
+        time.sleep(max(0, deadline + .25 - boot_ns()/1e9))
         expired, independent = observed()
         record('kernel expiry before owner cleanup', stopped() and expired == (None,None)
                and s.gate.marker.exists() and s.gate.state() == 'isolated')
         record('independent fixture retained', 0 < independent[1] < extra[1])
-        time.sleep(independent[1]/1000 + .25)
+        time.sleep(max(0, 20.25 - (boot_ns()-fixture_start)/1e9))
         pair, extra = observed()
         record('independent fixture expired', stopped() and pair == (None,None) and extra is None)
     finally:

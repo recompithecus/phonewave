@@ -1,4 +1,4 @@
-"""Strict evidence from the guarded VM's numeric nft listings, without writes."""
+"""Strict evidence from the guarded VM's nft listings with fractional times, without writes."""
 import re
 import time
 
@@ -23,7 +23,7 @@ def element(row):
         raise ValueError('malformed element: '+row)
     ttl, left = map(milliseconds, match.groups())
     if not 0 < left <= ttl <= 100000:
-        raise ValueError('invalid remaining time')
+        raise ValueError('invalid remaining time: '+row)
     return ttl, left
 
 

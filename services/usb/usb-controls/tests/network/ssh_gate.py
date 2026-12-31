@@ -70,7 +70,7 @@ def policy(deadline=None):
 
 
 def live(table, name):
-    text = net.cmd('nft', '-n', 'list', 'set', 'inet', table, name).stdout
+    text = net.cmd('nft', 'list', 'set', 'inet', table, name).stdout
     return membership(text, table, name)
 
 
