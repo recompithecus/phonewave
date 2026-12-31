@@ -1,0 +1,24 @@
+# PID 1 alone selects the synthetic fixture and issues a new handle generation.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+album_generation=0
+album_fixture=/first.JPG
+new_album() {
+    album_generation=$((album_generation + 1))
+    mkdir /album
+    mount -t tmpfs -o size=1m,nr_inodes=16,mode=0555,nodev,nosuid,noexec tmpfs /album
+    mkdir -p /album/DCIM/100TEST
+    cat "$album_fixture" > /album/DCIM/100TEST/IMG_0001.JPG
+    echo "$album_generation" > /album/generation
+    chmod 0555 /album/DCIM /album/DCIM/100TEST
+    chmod 0444 /album/generation /album/DCIM/100TEST/IMG_0001.JPG
+    if [ "$fault" != writable ]; then
+        mount -o remount,ro,nodev,nosuid,noexec /album
+    fi
+}
+
+retire_album() {
+    [ -z "$responder" ] && [ ! -e /ffs ] && [ ! -e functions/ffs.ptp ] || exit 1
+    cmp "$album_fixture" /album/DCIM/100TEST/IMG_0001.JPG
+    umount /album
+    rmdir /album
+}
