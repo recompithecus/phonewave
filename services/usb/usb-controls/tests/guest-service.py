@@ -1,0 +1,39 @@
+"""The only guest IPC bridge. This process cannot write configfs."""
+import os
+import socket
+import sys
+
+from local_service import CAPABILITIES, serve
+
+RUNTIME = '/run/usb-test'
+
+
+def relay(verb, cap):
+    print(verb + (' ' + cap if cap else ''), flush=True)
+    return input()
+
+
+def drop(uid):
+    os.setgroups([])
+    os.setgid(uid)
+    os.setuid(uid)
+
+
+if sys.argv[1] == 'serve':
+    drop(65534)
+    serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi', 'ptp'))
+else:
+    _, mode, packet, expected = sys.argv
+    if mode != 'root':
+        drop(65533 if mode == 'other' else 65534)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+        peer.settimeout(15)
+        try:
+            peer.connect(RUNTIME + '/control')
+            peer.sendall(packet.encode())
+            answer = peer.recv(128).decode()
+        except PermissionError:
+            answer = 'inaccessible'
+    print(f'service uid={os.getuid()} {packet!r} -> {answer}', flush=True)
+    if answer != expected:
+        raise SystemExit('unexpected service response: ' + repr(expected))
