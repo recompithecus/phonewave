@@ -59,11 +59,6 @@ def forward_live(flows, label, mark):
     f.resolve('dual ' + label, True)
 
 
-def old_dropped():
-    rules = cmd('nft', '-n', 'list', 'chain', 'inet', 'trial', 'forward').stdout
-    return len(re.findall(r'counter packets [1-9]\d* bytes \d+ drop', rules)) == 2
-
-
 def ssh_first(client, controls):
     request('enable ssh', 'ok ssh')
     deadline, _ = deadlines('ssh')
@@ -90,9 +85,9 @@ def ssh_first(client, controls):
         flow.stdin.write('stale-regrant\n')
         flow.stdin.flush()
     until = time.monotonic() + 25
-    while not old_dropped() and time.monotonic() < until:
+    while not f.old_dropped() and time.monotonic() < until:
         time.sleep(.2)
-    record('dual both old marks dropped', old_dropped())
+    record('dual both old marks dropped', f.old_dropped())
     record('dual old forward payload absent', 'stale-' not in f.received.read_text() and
            not select.select([p.stdout for p in old], [], [], .25)[0])
     ssh_live(live, 'sharing regrant')

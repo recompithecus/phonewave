@@ -131,6 +131,11 @@ def stale(label, flows):
     record(label + ' stale input absent', 'stale-' not in received.read_text())
 
 
+def old_dropped():
+    rules = cmd('nft', '-n', 'list', 'chain', 'inet', 'trial', 'forward').stdout
+    return len(re.findall(r'counter packets [1-9]\d* bytes \d+ drop', rules)) == 2
+
+
 def cycle(client, controls):
     offset = len(events.read_text().splitlines())
     request('enable forward', 'ok forward')
@@ -172,8 +177,7 @@ def cycle(client, controls):
         if time.monotonic() >= until:
             raise TimeoutError('forward expiry')
         if not retransmitted:
-            rules = cmd('nft', '-n', 'list', 'chain', 'inet', 'trial', 'forward').stdout
-            retransmitted = len(re.findall(r'counter packets [1-9]\d* bytes \d+ drop', rules)) == 2
+            retransmitted = old_dropped()
         time.sleep(.2)
     record('forward both old marks dropped on retransmission', retransmitted)
     request('status', 'ok off')
