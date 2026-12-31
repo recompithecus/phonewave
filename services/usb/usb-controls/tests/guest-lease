@@ -3,6 +3,7 @@
 [ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
 host=/sys/bus/usb/devices/1-1
 port=/sys/bus/usb/devices/1-0:1.0/usb1-port1/disable
+. /dispatch.sh
 . /guest-owner
 owner_bound() { [ -n "$(cat UDC)" ]; }
 owner_identity() { cat "$host/devnum"; }

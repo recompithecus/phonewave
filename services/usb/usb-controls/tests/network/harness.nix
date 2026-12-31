@@ -16,7 +16,7 @@ let
     ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py
-    ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
+    ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
   ];
 in
 pkgs.testers.runNixOSTest {

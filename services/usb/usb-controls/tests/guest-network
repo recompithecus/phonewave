@@ -11,6 +11,7 @@ if [[ $capability != dual ]]; then
     network_request() { network_dispatch "$1"; }
     network_cleanup() { network_stop; }
 fi
+. /etc/usb-test/dispatch.sh
 . /etc/usb-test/guest-owner
 
 
