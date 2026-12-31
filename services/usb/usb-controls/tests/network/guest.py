@@ -5,6 +5,8 @@ import select
 import subprocess as sp
 import sys
 
+from input_policy import INPUT
+
 if (os.geteuid() != 0 or Path('/proc/1/comm').read_text().strip() != 'systemd'
         or Path('/usb-test-initramfs').exists()
         or Path(__file__).resolve() != Path('/etc/usb-test/guest.py')
@@ -83,16 +85,7 @@ def lease(phase):
 def policy():
     rules = f'''destroy table inet trial
     table inet trial {{
-      chain input {{
-        type filter hook input priority filter; policy accept;
-        iifname "usb0" tcp dport 22 accept
-        iifname "vpn" tcp dport 22 accept
-        iifname "usb0" udp dport 67 accept
-        iifname "usb0" icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} accept
-        iifname "usb0" drop
-        tcp dport 22 drop
-      }}
-      chain forward {{
+{INPUT}      chain forward {{
         type filter hook forward priority filter; policy drop;
       }}
       chain post {{ type nat hook postrouting priority srcnat; policy accept;
