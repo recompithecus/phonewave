@@ -22,8 +22,13 @@ def cmd(*args,data=None,check=True):
     return result
 
 
-for dev in ('usb0','vpn','uplink','other'):
-    if dev=='usb0' and not link.exists():continue
+# The harness installs exactly one fixed validator. Isolated Python (-I)
+# omits the script directory when systemd calls network.py directly.
+sys.path.insert(0, str(kit))
+from usb_link import validate
+
+validate(cmd, link)
+for dev in ('vpn','uplink','other'):
     info=json.loads(cmd('ip','-j','-d','link','show',dev).stdout)[0]
     if info['linkinfo']['info_kind']!='veth':raise SystemExit('unexpected interface')
 
