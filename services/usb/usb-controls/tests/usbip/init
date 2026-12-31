@@ -1,0 +1,22 @@
+#!/bin/sh
+# PID 1 in the dedicated, diskless QEMU guest only.
+[ "$$" = 1 ] && [ -f /usbip-media-initramfs ] || exit 1
+export PATH=/bin
+set -eu
+mount -t proc proc /proc
+grep -qw usbip_trial /proc/cmdline || exit 1
+if grep -qw usb_dummy_test /proc/cmdline; then exit 1; fi
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+trap 'echo USB-GUEST-FAILED; dmesg | tail -40; poweroff -f' EXIT
+. /load
+set -- /sys/class/udc/*
+[ "$#" = 1 ] && [ "$1" = /sys/class/udc/usbip-vudc.0 ] && [ -e "$1" ] || exit 1
+[ -e /sys/devices/platform/vhci_hcd.0/status ] || exit 1
+mount -t configfs configfs /sys/kernel/config
+python3 -IBu /trial.py
+dmesg |grep -Ei 'usb|vhci|uvc|snd|audio|bug:|oops|warn|call trace|fault'
+trap - EXIT
+echo TRIAL-DONE
+poweroff -f

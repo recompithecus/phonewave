@@ -1,0 +1,18 @@
+# Both retained transfer modes use the original pinned guest dependencies.
+args=(--offline --builders '' --max-jobs 0 --option substitute false --impure -f mtp.nix)
+plan=$(timeout 40 nix build --dry-run --no-link "${args[@]}" 2>&1) || { echo "$plan"; exit 2; }
+echo "$plan"
+if grep -E '\.drv$|will be fetched|will be built' <<< "$plan"; then exit 2; fi
+paths=$(timeout 35 nix eval --raw "${args[@]}" --apply 'xs: builtins.concatStringsSep " " (map (x: x.outPath) xs)')
+echo "$paths"
+read -r mtp responder <<< "$paths"
+for file in "$mtp/bin/mtp-"{sendfile,getfile} "$responder/bin/umtprd"; do test -x "$file"; done
+extra_commands=(stat readlink mkdir chown mkfifo sleep rm rmdir ln chmod umount cmp timeout sed)
+source ../ramdisk.sh
+install -m755 init "$root/init"
+install -m644 ../../{local_service.py,lifecycle.sh,dispatch.sh,mtp_config.py} \
+    ../guest-{service,service.py,owner,lease,backend,mtp,launch.py,inspect.py} \
+    ../usbip/midi.py check.py "$root/"
+touch "$root/usb-test-initramfs" "$root/retained-base"
+source ../guest-mtp-files
+(cd ../..; python3 -c 'from mtp_config import settings;print(settings("/ffs", "/data/export"),end="")') > "$root/sandbox/umtprd.conf"

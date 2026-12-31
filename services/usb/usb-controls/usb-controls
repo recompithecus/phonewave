@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Serialize independent changes on an offline gadget, never bind a UDC."""
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from fixture import canonical, ordinary_mount, require, validate
+
+ADAPTERS = {
+    'disk': 'disk',
+    'keyboard': 'hid',
+    'trackpad': 'hid',
+    'gamepad': 'hid',
+    'mtp': 'transfer',
+    'ptp': 'transfer',
+}
+
+
+def change(args):
+    require(os.environ.get('USB_CONTROLS_OFFLINE') == '1', 'offline mode required')
+    root = canonical(args.gadget)
+    ordinary_mount(root)
+    # Lock the directory itself. Validation and the adapter see one stable tree
+    # even if two CLI clients ask for changes at the same time.
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        require(os.path.samestat(os.fstat(fd), root.stat()), 'fixture changed')
+        validate(args.gadget)
+        backend = Path(__file__).resolve().with_name('fixture-backend')
+        command = [backend, args.action, root, args.capability, ADAPTERS[args.capability]]
+        result = subprocess.run(command, pass_fds=(fd,))
+        if result.returncode:
+            sys.exit(result.returncode)
+    finally:
+        os.close(fd)
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('action', choices=('enable', 'disable'))
+parser.add_argument('gadget')
+parser.add_argument('capability', choices=ADAPTERS)
+try:
+    change(parser.parse_args())
+except (OSError, RuntimeError, ValueError) as error:
+    sys.exit(f'usb-controls: {error}')
