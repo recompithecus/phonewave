@@ -14,6 +14,11 @@ transfer_operation() {
     if [ "$1" = 4 ]; then
         disk_and_hid 5
     fi
+    mtp_transfer "$1"
+    if [ "$1" = 4 ]; then timeout 20 python3 -BS /guest-publication.py; fi
+}
+
+mtp_transfer() {
     interface=/sys/bus/usb/devices/1-1:1.$1
     wait_for test -e "$interface/interface"
     [ "$(cat "$interface/bInterfaceClass")" = 06 ]
@@ -35,7 +40,6 @@ transfer_operation() {
     timeout 15 mtp-getfile "$handle" /returned.txt
     cmp sample.txt returned.txt
     echo 'PASS MTP: upload, exported bytes and download agree'
-    if [ "$1" = 4 ]; then timeout 20 python3 -BS /guest-publication.py; fi
 }
 
 mtp_roundtrip() {
