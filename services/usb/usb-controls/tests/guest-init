@@ -30,15 +30,21 @@ wait_for() {
     done
 }
 
+disk_scanned() {
+    [ -r /sys/block/sda/size ] && [ "$(cat /sys/block/sda/size)" = 4096 ]
+}
+
 storage() {
     wait_for test -e /dev/sda
-    [ "$(cat /sys/block/sda/ro)" = 1 ]
+    # devtmpfs can publish the node before the SCSI scan finishes.
+    wait_for disk_scanned
+    [ "$(cat /sys/block/sda/ro)" = 1 ] || { echo 'unsafe disk mode'; exit 1; }
     [ "$(cat /sys/bus/usb/devices/1-1:1.0/bInterfaceClass)" = 08 ]
-    dd if=/dev/sda of=/readback bs=512 count=1 2>/dev/null
+    dd if=/dev/sda of=/readback bs=512 count=1 2>/read-error || { cat /read-error; exit 1; }
     cmp /expected /readback
     if dd if=/dev/zero of=/dev/sda bs=512 count=1 2>/error; then exit 1; fi
     grep -iE "read-only|permission denied|operation not permitted" /error
-    dd if=/disk.img of=/readback bs=512 count=1 2>/dev/null
+    dd if=/disk.img of=/readback bs=512 count=1 2>/read-error || { cat /read-error; exit 1; }
     cmp /expected /readback
     echo 'PASS disk: read-only, first sector matches, write refused, backing unchanged'
 }
@@ -87,6 +93,7 @@ disk_and_hid 4
 failed_transfer setup 78
 failed_transfer early 1
 failed_transfer readiness 0
+[ "$rejected_endpoint" = mtp:/ffs/ep3 ]
 failed_transfer bound 137
 mtp_roundtrip 4
 probe_cleanup
@@ -112,6 +119,8 @@ lease_check disconnect
 midi_check listener 137 1
 midi_check expiry 0 2
 midi_check disconnect 0 2
+. /guest-endpoints
+endpoint_matrix
 ptp_check writable failure 0 78 0
 ptp_check crash responder 0 137 1
 ptp_check listener listener 137 0 1

@@ -13,10 +13,18 @@ def require(ok, what):
         raise RuntimeError(what)
 
 
+class UnsafePermissions(RuntimeError):
+    def __init__(self, path, actual, mode):
+        self.path, self.actual = path, actual
+        uid, gid, bits = actual
+        super().__init__(f'{path}: {uid}:{gid} {bits:04o}, expected 61001:61001 {mode:04o}')
+
+
 def permissions(path, mode):
     info = Path(path).lstat()
-    require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (61001, 61001, mode),
-            f'{path}: unexpected ownership or mode {info}')
+    actual = info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+    if actual != (61001, 61001, mode):
+        raise UnsafePermissions(path, actual, mode)
 
 
 def mount_id(path):
@@ -108,4 +116,10 @@ def inspect_mtp(pid):
           'ro root; export+staging 0700 same tmpfs 4MiB/128; FFS 0500/0600', flush=True)
 
 
-{'ptp': inspect_ptp, 'mtp': inspect_mtp}[sys.argv[1]](sys.argv[2])
+try:
+    {'ptp': inspect_ptp, 'mtp': inspect_mtp}[sys.argv[1]](sys.argv[2])
+except UnsafePermissions as error:
+    print(f'UNSAFE {sys.argv[1]} {error}', flush=True)
+    if error.path == sys.argv[3] and error.actual == (61001, 61001, 0o640):
+        sys.exit(42)  # Exact injected fault, still a terminal refusal.
+    raise

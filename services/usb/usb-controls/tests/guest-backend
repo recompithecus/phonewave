@@ -71,6 +71,11 @@ mount_ffs() {
     ffs_dir=1
     mount -t functionfs -o uid=61001,gid=61001,rmode=0500,fmode=0600 "$responder_kind" /ffs || return 1
     ffs_mounted=1
+    # Before descriptor submission only ep0 exists. This is pending, not unsafe.
+    [ "$(stat -c '%u:%g:%a' /ffs/ep0)" = 61001:61001:600 ] || return 1
+    [ ! -e /ffs/ep1 ] && [ ! -e /ffs/ep2 ] && [ ! -e /ffs/ep3 ] || return 1
+    if endpoints_ready; then return 1; else [ "$?" = 1 ] || return 1; fi
+    echo "PENDING $responder_kind ep0=61001:61001:0600 ep1..3 absent"
 }
 
 unmount_ffs() {
@@ -110,12 +115,30 @@ start_responder() {
         python3 -BS /guest-launch.py "$responder_kind" "$fault" </dev/null &
     fi
     responder=$!
+    rejected_endpoint=
     observed_pid=$responder
     if [ "$fault" = crash ]; then echo "$responder" > /camera-pid; fi
 }
 endpoints_ready() {
     [ "$(cat "functions/ffs.$responder_kind/ready")" = 1 ] && [ -e /ffs/ep0 ] &&
         [ -e /ffs/ep1 ] && [ -e /ffs/ep2 ] && [ -e /ffs/ep3 ] || return 1
-    if [ "$fault" = readiness ]; then chmod 0640 /ffs/ep3 || return 2; fi
-    python3 -BS /guest-inspect.py "$responder_kind" "$responder" || return 2
+    local target='' rc node
+    case $fault in
+        readiness) target=/ffs/ep3 ;;
+        ep[0-3]) target=/ffs/$fault ;;
+    esac
+    if [ -n "$target" ]; then
+        [ -z "$(cat UDC)" ] || return 2
+        for node in /ffs/ep0 /ffs/ep1 /ffs/ep2 /ffs/ep3; do
+            [ "$(stat -c '%u:%g:%a' "$node")" = 61001:61001:600 ] || return 2
+        done
+        echo "FAULT $responder_kind ready=1 unbound ep0..3=61001:61001:0600 chmod 0640 $target"
+        chmod 0640 "$target" || return 2
+    fi
+    python3 -BS /guest-inspect.py "$responder_kind" "$responder" "$target" && return 0
+    rc=$?
+    if [ "$rc" = 42 ] && [ -n "$target" ]; then
+        rejected_endpoint="$responder_kind:$target"
+    fi
+    return 2
 }
