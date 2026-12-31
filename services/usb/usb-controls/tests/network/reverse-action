@@ -1,0 +1,17 @@
+#!/run/current-system/sw/bin/python3 -I
+import sys
+sys.path.insert(0,'/etc/usb-test')
+import network
+
+if len(sys.argv)!=2:sys.exit(2)
+cmd=sys.argv[1]
+if cmd=='identity':
+    token=network.generation()
+    if not token:sys.exit(1)
+    print(token)
+elif cmd=='state':
+    try:print(network.state())
+    except Exception:print('isolated')
+elif cmd=='enable':sys.exit(0 if network.enable() else 1)
+elif cmd=='disable':sys.exit(0 if network.disable() else 1)
+else:sys.exit(2)
