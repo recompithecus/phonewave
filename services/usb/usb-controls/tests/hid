@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Exercise the HID adapter only on disposable directories, without input I/O."""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ADAPTER = Path(__file__).resolve().parents[1] / 'adapters/hid'
+
+
+def decode(data):
+    """Read short HID items; retain the usage and range of each report field."""
+    page = size = count = low = high = depth = 0
+    usages, collections, fields = [], [], []
+    pos = 0
+    while pos < len(data):
+        prefix = data[pos]
+        width = (0, 1, 2, 4)[prefix & 3]
+        tag = prefix & 0xfc
+        pos += 1
+        raw = data[pos:pos + width]
+        if len(raw) != width:
+            raise ValueError('truncated HID item')
+        value = int.from_bytes(raw, 'little', signed=tag == 0x14 or (tag == 0x24 and low < 0))
+        pos += width
+        if tag == 0x04:
+            page = value
+        elif tag == 0x08:
+            usages.append(value)
+        elif tag == 0x18:
+            first = value
+        elif tag == 0x28:
+            usages.extend(range(first, value + 1))
+        elif tag == 0x14:
+            low = value
+        elif tag == 0x24:
+            high = value
+        elif tag == 0x74:
+            size = value
+        elif tag == 0x94:
+            count = value
+        elif tag == 0xa0:
+            collections.append((depth, value, page, *usages))
+            depth += 1
+            usages.clear()
+        elif tag == 0xc0 and depth:
+            depth -= 1
+        elif tag in (0x80, 0x90) and depth:
+            fields.append((tag, value, size, count, page, tuple(usages), low, high))
+            usages.clear()
+        else:
+            raise ValueError(f'unexpected HID item: {prefix:#x}')
+    if depth:
+        raise ValueError('unclosed HID collection')
+    return collections, fields
+
+
+class Hid(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.root.chmod(0o700)
+        self.functions = self.root / 'functions'
+        self.config = self.root / 'configs/c.1'
+        self.functions.mkdir()
+        self.config.mkdir(parents=True)
+        (self.root / '.usb-controls-fixture').touch()
+        (self.root / 'UDC').touch()
+        (self.functions / 'rndis.usb0').mkdir()
+        (self.config / 'rndis.usb0').symlink_to('../../functions/rndis.usb0')
+
+    def invoke(self, action, name, *, offline='1', success=True):
+        result = subprocess.run([ADAPTER, action, self.root, name], capture_output=True,
+                                env=dict(os.environ, USB_CONTROLS_OFFLINE=offline), timeout=5)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def profile(self, name, boot, length, collections):
+        self.invoke('prepare', name)
+        directory = self.functions / f'hid.{name}'
+        self.assertEqual((self.config / directory.name).resolve(strict=True), directory)
+        for key, value in [('protocol', boot), ('subclass', boot),
+                           ('no_out_endpoint', 1), ('report_length', length)]:
+            self.assertEqual(int((directory / key).read_text()), value)
+        actual, fields = decode((directory / 'report_desc').read_bytes())
+        self.assertEqual(actual, collections)
+        bits = sum(size * count for tag, _, size, count, *_ in fields if tag == 0x80)
+        self.assertEqual(bits, length * 8)
+        return fields
+
+    def test_keyboard(self):
+        fields = self.profile('keyboard', 1, 8, [(0, 1, 1, 6)])
+        self.assertEqual(fields[0], (128, 2, 1, 8, 7, tuple(range(224, 232)), 0, 1))
+        self.assertEqual(fields[2], (128, 0, 8, 6, 7, tuple(range(102)), 0, 101))
+        self.assertEqual(fields[3], (144, 2, 1, 5, 8, (1, 2, 3, 4, 5), 0, 1))
+
+    def test_absolute_contact(self):
+        collections = [(0, 1, 13, 5), (1, 0, 1, 1), (1, 2, 13, 34)]
+        fields = self.profile('trackpad', 0, 5, collections)
+        self.assertEqual(fields[0], (128, 2, 1, 1, 9, (1,), 0, 1))
+        self.assertEqual(fields[1], (128, 2, 1, 2, 13, (66, 50), 0, 1))
+        self.assertEqual(fields[3], (128, 2, 16, 2, 1, (48, 49), 0, 4095))
+
+    def test_gamepad(self):
+        fields = self.profile('gamepad', 0, 8, [(0, 1, 1, 5)])
+        self.assertEqual(fields[0], (128, 2, 1, 12, 9, tuple(range(1, 13)), 0, 1))
+        self.assertEqual(fields[2], (128, 2, 8, 4, 1, (48, 49, 51, 52), -127, 127))
+        self.assertEqual(fields[3], (128, 2, 8, 2, 1, (50, 53), 0, 255))
+
+    def test_independent_removal(self):
+        names = ('gamepad', 'keyboard', 'trackpad')
+        for name in names:
+            self.invoke('prepare', name)
+            self.invoke('prepare', name)
+        remaining = {'rndis.usb0', *(f'hid.{name}' for name in names)}
+        for name in reversed(names):
+            self.invoke('remove', name)
+            self.invoke('remove', name)
+            remaining.remove(f'hid.{name}')
+            for folder in (self.functions, self.config):
+                self.assertEqual({p.name for p in folder.iterdir()}, remaining)
+            for entry in remaining:
+                self.assertEqual((self.config / entry).resolve(strict=True), self.functions / entry)
+        self.assertEqual((self.root / 'UDC').read_bytes(), b'')
+
+    def test_reject_unsafe_requests(self):
+        self.invoke('prepare', '../keyboard', success=False)
+        self.invoke('prepare', 'keyboard', offline='0', success=False)
+        self.invoke('prepare', 'keyboard')
+        (self.root / 'UDC').write_text('bound')
+        self.invoke('remove', 'keyboard', success=False)
+        self.invoke('prepare', 'gamepad', success=False)
+        self.assertTrue((self.config / 'hid.keyboard').is_symlink())
+        self.assertFalse((self.functions / 'hid.gamepad').exists())
+
+    def test_refuse_foreign_links_and_modified_attributes(self):
+        link = self.config / 'hid.keyboard'
+        link.symlink_to('../../functions/rndis.usb0')
+        for action in ('prepare', 'remove'):
+            self.invoke(action, 'keyboard', success=False)
+        self.assertEqual(os.readlink(link), '../../functions/rndis.usb0')
+        link.unlink()
+        self.invoke('prepare', 'keyboard')
+        path = self.functions / 'hid.keyboard/report_desc'
+        path.write_bytes(b'foreign')
+        self.invoke('remove', 'keyboard', success=False)
+        self.assertEqual(path.read_bytes(), b'foreign')
+        path.unlink()
+        path.symlink_to('../../UDC')
+        for action in ('prepare', 'remove'):
+            self.invoke(action, 'keyboard', success=False)
+        self.assertEqual((self.root / 'UDC').read_bytes(), b'')
+        self.assertTrue(link.is_symlink())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,112 @@
+# Guarded synthetic test only. No automatic replacement or combined profile.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -f /retained-base ] &&
+    [ -f /retained-switch ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+grep -qw retained_switch /proc/cmdline || exit 1
+allowed() { [ "$1" = midi ] || [ "$1" = mtp ]; }
+base_optional() {
+    case $1 in
+        midi.trial) absent mtp ;;
+        ffs.mtp) absent midi ;;
+        *) return 1 ;;
+    esac
+}
+owner_bound() { [ -L configs/c.1/ffs.mtp ] || [ -L configs/c.1/midi.trial ]; }
+owner_stopped() {
+    base_ok && absent midi && absent mtp && [ -z "$responder" ] && [ ! -e /ffs ] &&
+        [ "$(cat UDC)" = dummy_udc.0 ] && [ -e "$host/devnum" ] && base_drivers
+}
+owner_plan() {
+    if owner_bound && absent "$2"; then plan=deny; return; fi
+    guest_plan "$@"
+}
+connect() {
+    # While the dummy hub port is disabled, no base rebind is verifiable.
+    [ "$(cat "$port")" = 0 ] || return 1
+    bind_dummy && wait_for base_drivers
+}
+service_request() {
+    local prior="$session:$deadline:$lease_host:$responder:$cleanup_pending"
+    owner_dispatch "$1"
+    if owner_ready && owner_bound && [ "$reply" = failed ]; then
+        [ "$prior" = "$session:$deadline:$lease_host:$responder:$cleanup_pending" ] || exit 1
+        echo "CONFLICT $1 preserved $prior"
+    fi
+    echo "OWNER $1 -> $reply listener=$listener session=$session deadline=$deadline host=${lease_host:-none} pid=${responder:-none} cleanup=$cleanup_pending"
+    if ! owner_ready; then
+        [ "$reply" = failed ] && [ -z "$(cat UDC)" ] && [ ! -e "$host" ] || exit 1
+    elif owner_bound; then
+        [ "$deadline" -gt 0 ] && [ "$lease_host" = "$(cat "$host/devnum")" ] || exit 1
+    else
+        [ "$deadline" = 0 ] && [ -z "$lease_host" ] && owner_stopped || exit 1
+    fi
+    echo "$reply" >&4
+}
+paused() {
+    timeout 22 python3 -BSu /pause.py "$1" &
+    uploader=$!
+    wait_for test -e "/run/$1-ready"
+}
+service_client() {
+    wait_for test -S /run/usb-test/control
+    request root 'enable mtp' denied
+    request other 'enable midi' inaccessible
+    request owner 'disable rndis' invalid
+    request owner status 'ok off'
+    probe baseline
+    request owner 'enable midi' 'ok midi'
+    before=$(cat "$host/devnum")
+    request owner 'enable mtp' failed
+    [ "$before" = "$(cat "$host/devnum")" ] && [ ! -e /data ] || exit 1
+    request owner status 'ok midi'
+    probe grant
+    request owner 'disable midi' 'ok off'
+    probe midi-off
+    request owner 'enable mtp' 'ok mtp'
+    probe transfer
+    paused finish
+    request owner 'enable midi' failed
+    request owner status 'ok mtp'
+    echo 1 >/run/finish-resume
+    wait "$uploader"
+    probe transferred
+    request owner 'disable mtp' 'ok off'
+    probe mtp-off
+    request owner 'enable midi' 'ok midi'
+    probe regrant
+    request owner 'disable midi' 'ok off'
+    probe before-cut
+    request owner 'enable mtp' 'ok mtp'
+    probe cut
+    paused cut
+    echo 1 > "$port"
+    wait_for test ! -e "$host"
+    wait_for test ! -e /ffs
+    wait_for test ! -e functions/ffs.mtp
+    wait "$uploader"
+    request owner 'enable midi' failed
+    request owner 'enable mtp' failed
+    request owner status failed
+    python3 -BSu /pause.py private
+    echo 0 > "$port"
+    wait_for test -e "$host/devnum"
+    wait_for test -d /retained-lease-4
+    request owner status 'ok off'
+    probe restored
+    request owner 'enable midi' 'ok midi'
+    probe fresh-midi
+    request owner 'disable midi' 'ok off'
+    probe final
+    kill -TERM "$listener"
+}
+base_ok
+connect
+supervise_service retained
+[ "$listener_status:$session:$deadline:$cleanup_pending" = 0:5:0:no ]
+[ -z "$lease_host" ] && [ ! -e /run/usb-test ] && [ ! -e /data ] || exit 1
+owner_stopped
+probe_mtp_absent
+python3 -BSu /pause.py retained
+echo PASS-switch-clean
+trap - EXIT
+echo TRIAL-DONE
+poweroff -f
