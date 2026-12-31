@@ -12,8 +12,8 @@ if peer not in IPv4Network('172.16.42.0/24') or not 10 <= int(peer) % 256 <= 29:
 
 # Include mapped addresses for a dual-stack listening socket. Never select
 # unrelated SSH sessions by port alone, nor all traffic on either host.
-pairs = (('-4', '172.16.42.1', str(peer)), ('-6', 'fd42::1', 'fd42::2'),
-         ('-6', '::ffff:172.16.42.1', f'::ffff:{peer}'))
+pairs = (('-4', '172.16.42.1', str(peer)), ('-6', '[fd42::1]', '[fd42::2]'),
+         ('-6', '[::ffff:172.16.42.1]', f'[::ffff:{peer}]'))
 
 
 def sockets(destroy=False):
