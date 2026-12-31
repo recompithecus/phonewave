@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Stage one read-only disk description. Never open or mount the image."""
+
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from attributes import disk_attributes
+from fixture import canonical, ordinary_mount, regular, require, run, validate
+
+NAME = 'mass_storage.disk'
+
+
+def image_path(root):
+    image = canonical(os.environ.get('USB_CONTROLS_IMAGE', ''))
+    ordinary_mount(image)
+    info = regular(image)
+    require(root not in image.parents and not info.st_mode & 0o222 and
+            info.st_mode & 0o400 and info.st_size >= 512 and info.st_size % 512 == 0,
+            'expected a read-only whole-sector image outside the gadget')
+    return image
+
+
+def prepare(root, function, link):
+    image = image_path(root)
+    lun = function / 'lun.0'
+    if function.exists() or os.path.lexists(link):
+        check_disk(function, link)
+        require((lun / 'file').read_text() == f'{image}\n', 'disk image changed')
+        return
+    function.mkdir()
+    try:
+        lun.mkdir()
+        for attr, value in disk_attributes(image).items():
+            (lun / attr).write_bytes(value)
+        link.symlink_to(f'../../functions/{NAME}')
+    except BaseException:
+        for attr in ('file', 'ro'):
+            (lun / attr).unlink(missing_ok=True)
+        if lun.exists():
+            lun.rmdir()
+        function.rmdir()
+        raise
+
+
+def check_disk(function, link):
+    lun = function / 'lun.0'
+    require(link.is_symlink() and str(link.readlink()) == f'../../functions/{NAME}' and
+            set(function.iterdir()) == {lun} and
+            set(lun.iterdir()) == {lun / 'file', lun / 'ro'} and
+            (lun / 'ro').read_text() == '1\n' and (lun / 'file').is_file(),
+            'unrecognized disk fixture')
+    require(not any(other != link and other.resolve() == function
+                    for other in link.parent.iterdir()), 'disk has another link')
+
+
+def remove(function, link):
+    if not function.exists() and not os.path.lexists(link):
+        return
+    check_disk(function, link)
+    lun = function / 'lun.0'
+    link.unlink()
+    (lun / 'file').unlink()
+    (lun / 'ro').unlink()
+    lun.rmdir()
+    function.rmdir()
+
+
+def main(action, gadget, capability):
+    require(capability == 'disk' and action in ('prepare', 'remove'), 'invalid request')
+    root = validate(gadget)
+    function = root / 'functions' / NAME
+    link = root / 'configs/c.1' / NAME
+    if action == 'prepare':
+        prepare(root, function, link)
+    else:
+        remove(function, link)
+
+
+if len(sys.argv) != 4:
+    sys.exit('usage: disk prepare|remove GADGET disk')
+run(main)

@@ -1,0 +1,75 @@
+# Guest-only probes. All changes go through the socket, including fresh grants.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+
+ptp_absent() {
+    [ ! -e /album ] && [ ! -e /ffs ] && [ ! -e "$host" ] &&
+        [ ! -e functions/ffs.ptp ] && [ ! -L configs/c.1/ffs.ptp ] && [ -z "$(cat UDC)" ]
+}
+
+ptp_cut() {
+    local original reader
+    original=$(cat "$host/devnum")
+    request owner 'enable mtp' failed
+    request owner 'disable mtp' failed
+    request owner 'enable midi' failed
+    request owner 'enable disk' failed
+    request owner status 'ok ptp'
+    [ ! -e /data ] && [ "$(cat "$host/devnum")" = "$original" ] || exit 1
+    timeout 35 python3 -BSu /ptp-wire.py cut &
+    reader=$!
+    wait_for test -e /started
+    echo 1 > "$port"
+    wait_for ptp_absent
+    echo 0 > "$port"
+    sleep 1
+    request owner status 'ok off'
+    ptp_absent
+    request owner 'enable ptp' 'ok ptp'
+    [ "$(cat "$host/devnum")" != "$original" ]
+    touch /reattached
+    wait "$reader"
+    timeout 15 python3 -BSu /ptp-wire.py fresh
+    CAMLIBS=/cam IOLIBS=/ports HOME=/tmp LANG=C timeout 20 python3 -BSu /ptp-import.py
+    cmp /fresh.JPG /download
+    if cmp /first.JPG /download >/dev/null; then exit 1; fi
+    request owner 'disable ptp' 'ok off'
+    echo 'PASS PTP new authorization and byte-identical fresh libgphoto2 import'
+}
+
+ptp_client() {
+    request owner status 'ok off'
+    if [ "$1" = ptp-writable ]; then
+        request other 'enable ptp' inaccessible
+        request root 'enable ptp' denied
+        request owner 'enable ptp /album' invalid
+        request owner 'enable ptp rw' invalid
+        request owner 'enable ptp' failed
+    else
+        request owner 'enable ptp' 'ok ptp'
+        request owner status 'ok ptp'
+        case $1 in
+            ptp-cut) ptp_cut ;;
+            ptp-listener) kill -KILL "$listener"; return ;;
+            ptp-crash) kill -KILL "$(cat /camera-pid)" ;;
+            ptp-expiry) : ;;
+        esac
+    fi
+    wait_for ptp_absent
+    request owner status 'ok off'
+    kill -TERM "$listener"
+}
+
+ptp_check() {
+    local initial=$session
+    fault=$1
+    last_reason=
+    album_fixture=/first.JPG
+    supervise_service "ptp-$1"
+    [ "$last_reason" = "$2" ] && [ "$listener_status" = "$3" ] || exit 1
+    [ "$responder_status" = "$4" ] && [ "$session" = "$((initial + $5))" ] || exit 1
+    ptp_absent
+    probe_mtp_absent
+    [ ! -e /run/usb-test ] && [ ! -e /data ] && [ -z "$lease_host" ] && [ "$deadline" = 0 ] || exit 1
+    echo "PASS PTP $1: reason=$last_reason listener=$listener_status child=$responder_status clean"
+    fault=none
+}

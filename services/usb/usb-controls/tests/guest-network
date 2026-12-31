@@ -1,0 +1,108 @@
+# Bash. Disposable systemd phone VM only. No UDC or configfs operations.
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 && $(< /proc/1/comm) == systemd && $(< /proc/sys/kernel/hostname) == phone ]]
+[[ ! -e /usb-test-initramfs && " $(< /proc/cmdline) " == *' scratch_usb_net=1 '* ]]
+[[ ${BASH_SOURCE[1]:-} == "/etc/usb-test/guest-$capability" ]]
+[[ $capability == reverse || $capability == ssh ]]
+[[ $action == "/etc/usb-test/$capability-action" ]]
+. /etc/usb-test/guest-owner
+[[ -x $action ]]
+
+
+# Preserve the exit status and reject extra lines, including blank lines.
+read_hook() {
+    local result
+    result=$(timeout -k 1 3 "$action" "$1" && printf '.') || return 1
+    result=${result%.}
+    result=${result%$'\n'}
+    case $1 in
+        identity) [[ $result =~ ^[1-9][0-9]{0,9}$ ]] && (( result <= 2147483647 )) || return 1 ;;
+        state) [[ $result == off || $result == active || $result == isolated ]] || return 1 ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$result"
+}
+
+owner_identity() { read_hook identity; }
+owner_healthy() { [[ $(read_hook state) == active ]]; }
+owner_known() { [[ $1 == "$capability" ]]; }
+owner_bound() { return 0; }
+owner_revoked() { :; }
+
+owner_status() {
+    case $(read_hook state) in
+        active) if [[ -n $lease_host ]]; then echo "ok $capability"; else echo failed; fi ;;
+        off) echo 'ok off' ;;
+        isolated) echo 'ok isolated' ;;
+        *) echo failed ;;
+    esac
+}
+
+owner_stop() {
+    # Only the network backend can verify detach and release quarantine.
+    if timeout -k 1 12 "$action" disable; then
+        case $(read_hook state) in off|isolated) return 0 ;; esac
+    fi
+    cleanup_pending=failed
+}
+
+owner_plan() {
+    if [[ $1 == disable ]]; then plan=revoke; return; fi
+    plan=deny
+    case $(read_hook state) in
+        active) if [[ -n $lease_host ]]; then plan=unchanged; fi ;;
+        off) if [[ -z $lease_host ]]; then plan=change; fi ;;
+    esac
+}
+
+owner_apply() {
+    local before
+    applied=no
+    before=$(owner_identity) || return 0
+    # Even a partially completed enable requires cleanup on owner termination.
+    cleanup_pending=yes
+    timeout -k 1 12 "$action" enable || return 0
+    owner_healthy || return 0
+    expected_host=$before
+    applied=yes
+}
+
+finish() {
+    local rc=$?
+    trap - EXIT
+    trap '' TERM INT PIPE
+    owner_listener_lost
+    if [[ $cleanup_pending != no ]]; then rc=1; fi
+    if [[ -n ${listener:-} ]]; then
+        kill -TERM "$listener" 2>/dev/null || :
+        wait "$listener" || :
+    fi
+    rm -f /run/usb-test/control
+    rmdir /run/usb-test
+    exit "$rc"
+}
+
+umask 077
+mkdir -m700 /run/usb-test
+trap finish EXIT
+trap 'exit 0' TERM INT
+trap 'exit 1' PIPE
+chown 65534:65534 /run/usb-test
+coproc relay { exec python3 -BS /etc/usb-test/guest-service.py "serve-$capability"; }
+listener=$relay_PID
+exec 3<&"${relay[0]}" 4>&"${relay[1]}"
+while :; do
+    if IFS= read -r -t 1 command <&3; then
+        check_session
+        owner_dispatch "$command"
+        if [[ $command == "enable $capability" && $reply != "ok $capability" ]]; then
+            if [[ -n $lease_host && $cleanup_pending == no ]]; then revoke_session failure; fi
+            reply=failed
+        fi
+        printf '%s\n' "$reply" >&4
+    else
+        [[ $? -gt 128 ]] || break
+        check_session
+    fi
+done
+wait "$listener" || exit 1
