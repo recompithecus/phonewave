@@ -13,7 +13,7 @@ let
   pkgs = import (builtins.fetchTree pin) { system = "x86_64-linux"; };
   # Read the actual guest controls, not copies in this test directory.
   files = [
-    ./guest.py ./input_policy.py ./network.py ./reverse.py ./reverse-action
+    ./guest.py ./input_policy.py ./input_trial.py ./network.py ./reverse.py ./reverse-action
     ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py ./owner-hooks ./dual-records

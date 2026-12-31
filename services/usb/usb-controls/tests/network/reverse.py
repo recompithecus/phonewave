@@ -304,8 +304,8 @@ try:
             iifname "usb0" tcp dport 22 drop
         }
     }''')
-    topology()
     policy()
+    topology()
     (root/'synthetic-topology').touch(exist_ok=False)
     import network as net
     net.install()

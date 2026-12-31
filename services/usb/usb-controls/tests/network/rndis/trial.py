@@ -150,9 +150,9 @@ record(
         for rule in ('iifname "usb0" tcp dport 22 drop', 'oifname "usb0" tcp sport 22 drop')
     ),
 )
+policy()
 gadget()
 topology(rndis=True)
-policy()
 port, num, addr = move()
 print('PORT', port, num, addr)
 Path('/run/synthetic-topology').touch(exist_ok=False)
@@ -170,6 +170,12 @@ assert server.stdout.readline().strip() == 'ready'
 wireless = start(sys.executable, '-c', CLIENT, '192.0.2.2')
 guard = protected()
 controls('initial')
+if sys.argv[1:] == ["input-only"]:
+    from input_trial import exercise
+    exercise(s, controls, addr)
+    for p in procs:
+        p.terminate()
+    sys.exit(0)
 owner = s.launch()
 print('CONTINUOUS', owner.pid)
 s.request('status', 'ok off')

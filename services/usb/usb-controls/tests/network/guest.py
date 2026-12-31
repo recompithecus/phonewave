@@ -91,7 +91,13 @@ def policy():
       chain post {{ type nat hook postrouting priority srcnat; policy accept;
       }}
     }}'''
+    if Path('/sys/class/net/usb0').exists():
+        raise RuntimeError('policy must precede USB creation')
     cmd('nft', '-f', '-', data=rules)
+    chain = cmd('nft', '-n', 'list', 'chain', 'inet', 'trial', 'input').stdout
+    print('PRE-USB', chain, flush=True)
+    record('USB default deny before peer activation',
+           'iifname "usb0" drop' in chain and 'meta nfproto 2 udp dport 67 accept' in chain)
 
 
 def ssh_cmd(ns, host, key='allowed'):
