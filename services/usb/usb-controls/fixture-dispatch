@@ -1,0 +1,38 @@
+#!/usr/bin/env sh
+# One request, on the unprivileged fixture service's private directory only.
+set -eu
+[ "$#" = 2 ] && [ "${USB_CONTROLS_OFFLINE:-}" = 1 ] || exit 1
+base=${0%/*}
+root=$1
+. "$base/dispatch.sh"
+
+owner_ready() { :; }
+owner_known() {
+    case $1 in
+        disk) function_name=mass_storage.disk ;;
+        keyboard|trackpad|gamepad) function_name=hid.$1 ;;
+        mtp) function_name=ffs.mtp ;;
+        *) return 1 ;;
+    esac
+}
+
+owner_status() {
+    local cap names=''
+    for cap in disk keyboard trackpad gamepad mtp; do
+        owner_known "$cap" || exit 1
+        if [ -L "$root/configs/c.1/$function_name" ]; then
+            names="${names:+$names,}$cap"
+        fi
+    done
+    echo "ok ${names:-off}"
+}
+
+# Revalidate even repeated requests under the CLI lock. No live responder or
+# session exists here: a failed adapter rolls back only its own change.
+owner_plan() { plan=change; }
+owner_change() {
+    "$base/usb-controls" "$1" "$root" "$2" >&2 || applied=no
+}
+
+owner_dispatch "$2"
+printf '%s\n' "$reply"

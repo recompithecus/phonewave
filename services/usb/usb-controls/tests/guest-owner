@@ -1,0 +1,89 @@
+# Disposable guest policy only. The guarded caller supplies owner_* hooks.
+# No transport, gadget paths or client-selected actions here.
+session=0
+cleanup_pending=no
+lease_host=
+deadline=0
+
+clock_now() {
+    local uptime unused
+    read -r uptime unused < /proc/uptime
+    now=${uptime%%.*}
+}
+
+# A planned reconfiguration may change identity but never renews the deadline.
+arm_session() {
+    if ! owner_bound; then
+        lease_host=
+        deadline=0
+        return
+    fi
+    local identity
+    if ! identity=$(owner_identity) || [ -z "$identity" ] ||
+       { [ -n "$expected_host" ] && [ "$identity" != "$expected_host" ]; }; then
+        revoke_session disconnect
+        applied=no
+        return
+    fi
+    lease_host=$identity
+    cleanup_pending=no
+    if [ "$deadline" = 0 ]; then
+        clock_now
+        deadline=$((now + duration))
+        session=$((session + 1))
+    fi
+    echo "LEASE session=$session host=$lease_host deadline=$deadline"
+}
+
+revoke_session() {
+    local reason=$1 old=$lease_host
+    cleanup_pending=yes
+    owner_stop
+    if [ "$cleanup_pending" = failed ]; then
+        echo "REVOCATION FAILED session=$session reason=$reason" >&2
+        return 0
+    fi
+    cleanup_pending=no
+    lease_host=
+    deadline=0
+    clock_now
+    last_reason=$reason
+    owner_revoked "$reason"
+    echo "REVOKED session=$session host=$old reason=$reason at=$now"
+}
+
+check_session() {
+    local current
+    if [ "$cleanup_pending" = failed ]; then revoke_session retry; return; fi
+    [ -n "$lease_host" ] || return 0
+    current=$(owner_identity 2>/dev/null) || current=
+    clock_now
+    if [ "$current" != "$lease_host" ]; then
+        revoke_session disconnect
+    elif [ "$now" -ge "$deadline" ]; then
+        revoke_session expiry
+    elif ! owner_healthy; then
+        revoke_session responder
+    fi
+}
+
+owner_listener_lost() {
+    if [ -n "$lease_host" ] || [ "$cleanup_pending" != no ]; then revoke_session listener; fi
+}
+
+owner_ready() { [ "$cleanup_pending" = no ]; }
+
+owner_revoke() {
+    revoke_session disable
+    if ! owner_ready; then applied=no; fi
+}
+
+owner_change() {
+    local expected_host=''
+    owner_apply "$1" "$2"
+    if [ "$applied" != yes ]; then
+        revoke_session failure
+        return
+    fi
+    arm_session
+}
