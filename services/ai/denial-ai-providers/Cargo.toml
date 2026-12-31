@@ -1,0 +1,20 @@
+[package]
+name = "denial-ai-providers"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Shared task routing and content-free runtime history for Denial services"
+
+[dependencies]
+oo7 = { version = "=0.7.3", default-features = false, features = ["async-std", "native_crypto", "unstable"] }
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+url = "2"
+zbus = "5.19"
+async-io = "2.6"
+futures-lite = "2.6"
+
+tempfile = "3"
