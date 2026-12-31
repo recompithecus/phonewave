@@ -1,0 +1,167 @@
+# PID 1 owns the disposable controller. Only the socket listener drops UID.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+
+owner_status() {
+    local name fn names=''
+    for name in disk keyboard trackpad gamepad mtp midi ptp; do
+        fn=$(function_name "$name")
+        if [ -L "configs/c.1/$fn" ]; then names="${names:+$names,}$name"; fi
+    done
+    echo "ok ${names:-off}"
+}
+
+owner_known() { allowed "$1"; }
+
+owner_plan() {
+    local verb=$1 name=$2 fn
+    fn=$(function_name "$name")
+    # PTP is an exclusive synthetic album. Reject conflicts before reconfiguration.
+    if { [ -n "$responder" ] && [ "$name" != "$responder_kind" ]; } ||
+       { [ "$name" = ptp ] && [ "$verb" = enable ] && [ -n "$lease_host" ] && [ "$responder_kind" != ptp ]; }; then
+        plan=deny
+        return
+    fi
+    if { [ "$verb" = enable ] && [ ! -L "configs/c.1/$fn" ]; } ||
+       { [ "$verb" = disable ] && [ -L "configs/c.1/$fn" ]; }; then
+        plan=change
+    fi
+}
+
+retire_removed() {
+    if [ "$1" = mtp ]; then retire_export; fi
+    if [ "$1" = ptp ] && [ -d /album ]; then retire_album; fi
+}
+
+owner_apply() {
+    local verb=$1 name=$2 rc=0
+    if [ "$verb $name" = 'enable mtp' ]; then new_export; fi
+    if [ "$verb $name" = 'enable ptp' ]; then new_album; fi
+    change "$verb" "$name" || rc=$?
+    if [ "$rc" = 2 ]; then
+        pending_target=$name
+        cleanup_pending=failed
+        applied=pending
+        return
+    fi
+    if [ "$verb" = disable ] || [ "$rc" = 1 ]; then retire_removed "$name"; fi
+    if [ "$rc" = 1 ]; then
+        applied=restored
+        if ! owner_bound; then last_reason=failure; fi
+    fi
+}
+
+# One attempt per supervision tick. A pending request cannot extend an
+# existing lease. Loss or expiry must revoke the entire session instead.
+controller_tick() {
+    local expected_host='' applied=no rc=0
+    if [ -n "$pending_target" ]; then
+        clock_now
+        if [ "$deadline" != 0 ] && [ "$now" -ge "$deadline" ]; then revoke_session expiry; return; fi
+        change disable "$pending_target" || rc=$?
+        if [ "$rc" = 2 ]; then return; fi
+        retire_removed "$pending_target"
+        pending_target=
+        cleanup_pending=no
+        arm_session
+    fi
+    check_session
+}
+
+service_request() {
+    owner_dispatch "$1"
+    echo "$reply" >&4
+}
+
+cleanup_service() {
+    local remaining=3
+    while [ "$remaining" -gt 0 ]; do
+        owner_listener_lost
+        owner_ready && break
+        remaining=$((remaining - 1))
+    done
+    rm -f /run/usb-test/control
+    rmdir /run/usb-test
+    exec 3>&- 4>&-
+    owner_ready || return 1
+}
+
+supervise_service() {
+    local command duration=32 prior
+    if [ "$1" = expiry ]; then duration=7; fi
+    case $1 in midi-expiry|ptp-expiry) duration=7 ;; esac
+    mkdir -m 700 /run/usb-test
+    chown 65534:65534 /run/usb-test
+    mkfifo -m 600 /run/requests /run/replies
+    exec 3<>/run/requests 4<>/run/replies
+    rm /run/requests /run/replies
+    local mode=serve
+    if [ -f /retained-base ]; then mode=serve-retained; fi
+    python3 -BS /guest-service.py "$mode" <&4 >&3 3>&- 4>&- &
+    listener=$!
+    service_client "$1" 3>&- 4>&- &
+    client=$!
+    while [ -e "/proc/$listener/exe" ]; do
+        if IFS= read -r -t 1 command <&3; then
+            controller_tick
+            if owner_ready && [ -n "$responder_kind" ] && [ "${command#* }" != "$responder_kind" ] && [ "$command" != status ]; then
+                prior="$session:$deadline:$lease_host:$responder"
+                service_request "$command"
+                [ "$prior" = "$session:$deadline:$lease_host:$responder" ] || exit 1
+                [ -e "/proc/$responder/exe" ] && [ "$(cat "$host/devnum")" = "$lease_host" ] || exit 1
+                if [ "${command#* }" = midi ]; then midi_absent; fi
+                echo "PASS $command refused during $responder_kind: unchanged session:deadline:host:pid=$prior"
+            else
+                service_request "$command"
+            fi
+        else
+            controller_tick
+        fi
+        if [ ! -e "/proc/$client/exe" ]; then kill -TERM "$listener" 2>/dev/null || :; fi
+    done
+    listener_status=0
+    wait "$listener" || listener_status=$?
+    cleanup_service
+    wait "$client"
+}
+
+request() { python3 -BS /guest-service.py "$@"; }
+
+service_client() {
+    wait_for test -S /run/usb-test/control
+    case $1 in ptp-*) ptp_client "$1"; return ;; esac
+    case $1 in midi-*) midi_client "$1"; return ;; esac
+    case $1 in expiry|disconnect) lease_client "$1"; return ;; esac
+    request owner status 'ok off'
+    request other 'enable disk' inaccessible
+    # Root bypasses DAC but must still fail the peer UID check.
+    request root 'enable disk' denied
+    request owner 'enable disk /etc/passwd' invalid
+    request owner 'enable serial' invalid
+    request owner 'rebind' invalid
+    request owner status 'ok off'
+    [ -z "$(cat UDC)" ]
+    request owner 'enable disk' 'ok disk'
+    request owner status 'ok disk'
+    storage
+    request owner 'disable disk' 'ok off'
+    [ ! -e /sys/block/sda ]
+    [ -z "$(cat UDC)" ]
+    request owner 'enable mtp' 'ok mtp'
+    request owner status 'ok mtp'
+    [ "$(cat /sys/bus/usb/devices/1-1:1.0/interface)" = MTP ]
+    cat /expected > /data/export/preserved
+    kill "-$1" "$listener"
+}
+
+service_check() {
+    supervise_service "$1"
+    [ "$listener_status" = "$2" ]
+    [ ! -e /run/usb-test ]
+    [ ! -e /sys/bus/usb/devices/1-1 ]
+    [ -z "$(cat UDC)" ]
+    for link in configs/c.1/*; do [ ! -L "$link" ]; done
+    for fn in functions/*; do [ ! -e "$fn" ]; done
+    probe_mtp_absent
+    cmp /expected "/retained-lease-$session/export/preserved"
+    echo "PASS service $1 status=$listener_status: revoked, no resources, export preserved"
+}

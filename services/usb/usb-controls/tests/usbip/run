@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+extra_commands=()
+source ../ramdisk.sh
+python3 ../ramdisk-modules.py "$modules" "$root" configfs libcomposite usbip-vudc vhci-hcd \
+    usb_f_uac2 usb_f_uvc snd-seq-midi usb_f_midi snd-usb-audio uvcvideo
+install -m755 init "$root/init"
+install -m644 trial.py recognition.py midi.py "$root/"
+touch "$root/usbip-media-initramfs"
+boot_guest usbip_trial
+[[ $(grep -c '^ROW ' "$work/log") == 8 ]]
+[[ $(grep -c '^MIDI {' "$work/log") == 1 ]]
