@@ -1,6 +1,12 @@
 { automatic }:
 { pkgs, lib, ... }:
 let
+  boundary = pkgs.runCommandLocal "guest-usb-boundary.nft" { } ''
+    cp ${../../usb_input.py} usb_input.py
+    cp ${./input_policy.py} input_policy.py
+    ${pkgs.python3}/bin/python3 -BS input_policy.py > "$out"
+    cat ${./boundary.nft} >> "$out"
+  '';
   dependencies = lib.optional automatic "usb-test-kit.service"
     ++ [ "usb-boundary.service" "nftables.service" "sys-kernel-config.mount" ];
   preflight = pkgs.writeShellScript "check-generated-firewall" ''
@@ -24,7 +30,7 @@ in {
       set -eu
       mkdir -m 755 /etc/usb-test
       ${lib.concatMapStringsSep "\n" (file: "install -m444 ${file} /etc/usb-test/${builtins.baseNameOf file}")
-        [ ./guest.py ./input_policy.py ./rndis/bind.py ./rndis/usb_link.py ./rndis/dummy_gadget.py ]}
+        [ ./guest.py ../../usb_input.py ./input_policy.py ./rndis/bind.py ./rndis/usb_link.py ./rndis/dummy_gadget.py ]}
       echo KIT >>/run/fw-events
     '';
   };
@@ -48,8 +54,8 @@ in {
     serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
     script = ''
       set -eu
-      ${pkgs.nftables}/bin/nft -c -f ${./boundary.nft}
-      ${pkgs.nftables}/bin/nft -f ${./boundary.nft}
+      ${pkgs.nftables}/bin/nft -c -f ${boundary}
+      ${pkgs.nftables}/bin/nft -f ${boundary}
       echo BOUNDARY >>/run/fw-events
     '';
   };
