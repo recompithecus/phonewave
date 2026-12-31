@@ -222,7 +222,7 @@ def losses(client, controls, owner):
     return owner
 
 
-def scenario(controls):
+def prepare():
     # Take the baseline only once the other veth links have finished DAD.
     net.until(lambda: all('scope link' in cmd('ip', '-6', 'addr', 'show', 'dev', dev, 'scope',
                                               'link', '-tentative').stdout
@@ -241,18 +241,16 @@ def scenario(controls):
         proc = start(*peer(ns), sys.executable, '-c', source)
         if proc.stdout.readline().strip() != 'ready':
             raise RuntimeError('synthetic destination not ready')
-    owner = launch()
-    request('enable forward', 'denied', 'root')
-    request('enable forward', 'inaccessible', 'other')
-    request('enable forward uplink', 'invalid')
-    request('enable ssh', 'invalid')
-    request('enable reverse', 'invalid')
-    request('status', 'ok off')
+    return before
+
+
+def dhcp_client():
     client = start(*pc, '/etc/busybox', 'udhcpc', '-f', '-i', 'end', '-s', str(kit / 'forward-lease'))
     lease(client, 0, False, 'forward baseline')
-    cycle(client, controls)
-    transition(client, 'expiry withdrawn', False)
-    owner = losses(client, controls, owner)
+    return client
+
+
+def restore(client, owner, before):
     client.terminate()
     client.wait(4)
     owner.terminate()
@@ -272,3 +270,19 @@ def scenario(controls):
                 print('forward restoration mismatch', repr(old), repr(new))
         raise
     record('forward phone routes rules resolver and firewall restored', gate.installed() == gate.base.read_text())
+
+
+def scenario(controls):
+    before = prepare()
+    owner = launch()
+    request('enable forward', 'denied', 'root')
+    request('enable forward', 'inaccessible', 'other')
+    request('enable forward uplink', 'invalid')
+    request('enable ssh', 'invalid')
+    request('enable reverse', 'invalid')
+    request('status', 'ok off')
+    client = dhcp_client()
+    cycle(client, controls)
+    transition(client, 'expiry withdrawn', False)
+    owner = losses(client, controls, owner)
+    restore(client, owner, before)

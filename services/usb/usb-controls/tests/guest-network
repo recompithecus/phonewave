@@ -67,12 +67,28 @@ owner_apply() {
     applied=yes
 }
 
+network_dispatch() {
+    owner_dispatch "$1"
+    if [[ $1 == "enable $capability" && $reply != "ok $capability" ]]; then
+        if [[ -n $lease_host && $cleanup_pending == no ]]; then revoke_session failure; fi
+        reply=failed
+    fi
+}
+
+network_stop() {
+    owner_listener_lost
+    if [[ $cleanup_pending != no ]]; then rc=1; fi
+}
+
+network_check() { check_session; }
+network_request() { network_dispatch "$1"; }
+network_cleanup() { network_stop; }
+
 finish() {
     local rc=$?
     trap - EXIT
     trap '' TERM INT PIPE
-    owner_listener_lost
-    if [[ $cleanup_pending != no ]]; then rc=1; fi
+    network_cleanup
     if [[ -n ${listener:-} ]]; then
         kill -TERM "$listener" 2>/dev/null || :
         wait "$listener" || :
@@ -93,16 +109,12 @@ listener=$relay_PID
 exec 3<&"${relay[0]}" 4>&"${relay[1]}"
 while :; do
     if IFS= read -r -t 1 command <&3; then
-        check_session
-        owner_dispatch "$command"
-        if [[ $command == "enable $capability" && $reply != "ok $capability" ]]; then
-            if [[ -n $lease_host && $cleanup_pending == no ]]; then revoke_session failure; fi
-            reply=failed
-        fi
+        network_check
+        network_request "$command"
         printf '%s\n' "$reply" >&4
     else
         [[ $? -gt 128 ]] || break
-        check_session
+        network_check
     fi
 done
 wait "$listener" || exit 1
