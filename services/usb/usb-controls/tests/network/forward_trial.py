@@ -25,17 +25,22 @@ translated = ('::ffff:192.0.2.1', 'fd43::1')
 client_code = CLIENT.replace('8080),1)', '8081),.35)').replace('with s,', 's.settimeout(None)\nwith s,')
 server_code = SERVER.replace('8080', '8081').replace('            self.wfile.write',
     '            with open("/run/forward-received", "ab") as out: out.write(line)\n            self.wfile.write')
-DNS = r'''import socket,struct
+DNS = r'''import socket,struct,sys
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
 s.bind(('192.0.2.2',53))
 print('ready',flush=True)
 while True:
     q,peer=s.recvfrom(512)
-    question=b'\x06uplink\x04test\x00\x00\x01\x00\x01'
-    if q[12:12+len(question)] != question or peer[0]!='192.0.2.1':
+    name=b'\x06uplink\x04test\x00'
+    question=q[12:12+len(name)+4]
+    if question not in (name+b'\x00\x01\x00\x01', name+b'\x00\x1c\x00\x01') or peer[0]!='192.0.2.1':
         continue
-    header=struct.pack('!5H',0x8180,1,1,0,0)
-    answer=b'\xc0\x0c'+struct.pack('!HHIH',1,1,0,4)+socket.inet_aton('192.0.2.2')
+    # create_connection uses AF_UNSPEC. This IPv4-only hostname has no AAAA
+    # record; return NOERROR with no answers rather than losing that query.
+    ipv4=question[-3]==1
+    print('DNS', 'A' if ipv4 else 'AAAA', 'answer' if ipv4 else 'NODATA', file=sys.stderr, flush=True)
+    header=struct.pack('!5H',0x8180,1,int(ipv4),0,0)
+    answer=b'\xc0\x0c'+struct.pack('!HHIH',1,1,0,4)+socket.inet_aton('192.0.2.2') if ipv4 else b''
     s.sendto(q[:2]+header+question+answer,peer)
 '''
 
@@ -101,8 +106,11 @@ def live(label):
         tag = f'{label}-{index}'
         flow.stdin.write(tag + '\n')
         flow.stdin.flush()
-        record(f'{label} translated {target}', bool(select.select([flow.stdout], [], [], 3)[0]) and
-               flow.stdout.readline().strip() == translated[index] + ' ' + tag)
+        reply = flow.stdout.readline().strip() if select.select([flow.stdout], [], [], 3)[0] else 'deadline'
+        print('FORWARD', label, target, repr(reply), 'exit', flow.poll())
+        if reply != translated[index] + ' ' + tag:
+            print(gate.installed(), cmd('ip', '-n', 'usb0', 'route').stdout)
+        record(f'{label} translated {target}', reply == translated[index] + ' ' + tag)
         flows.append(flow)
     return flows
 
@@ -128,6 +136,8 @@ def cycle(client, controls):
     request('enable forward', 'ok forward')
     lease(client, offset, True, 'forward automatic')
     resolve('forward enabled', True)
+    direct = cmd(*pc, sys.executable, '-c', client_code, destinations[0], data='numeric\n')
+    record('forward numeric IPv4 translation', direct.stdout.strip() == translated[0] + ' numeric')
     old = live('forward first')
     controls('forward enabled')
     ssh_check('forward only', 'usb0', False)
