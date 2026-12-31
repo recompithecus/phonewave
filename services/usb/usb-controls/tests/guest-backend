@@ -1,7 +1,9 @@
 # Only sourced by the test initramfs after the PID 1 and sole UDC guards.
 [ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
 [ "$PWD" = /sys/kernel/config/usb_gadget/test ] || exit 1
-connect() {
+connect() { bind_dummy; }
+
+bind_dummy() {
     set -- configs/c.1/*
     for link do [ ! -L "$link" ] || break; done
     [ -L "$link" ] || return 0

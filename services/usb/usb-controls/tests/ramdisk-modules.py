@@ -27,18 +27,7 @@ def modules(source, target):
             script.write(f'insmod /{out.name}\n')
         loaded.add(path)
 
-    for name in [
-        'configfs',
-        'libcomposite',
-        'usbip-vudc',
-        'vhci-hcd',
-        'usb_f_uac2',
-        'usb_f_uvc',
-        'snd-seq-midi',
-        'usb_f_midi',
-        'snd-usb-audio',
-        'uvcvideo',
-    ]:
+    for name in sys.argv[3:]:
         if name in by_name:
             collect(by_name[name])
 
