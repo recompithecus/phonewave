@@ -19,7 +19,10 @@ def drop(uid):
     os.setuid(uid)
 
 
-if sys.argv[1] == 'serve':
+if sys.argv[1] == 'serve-reverse':
+    drop(65534)
+    serve(RUNTIME, relay, capabilities=('reverse',))
+elif sys.argv[1] == 'serve':
     drop(65534)
     serve(RUNTIME, relay, capabilities=CAPABILITIES + ('midi', 'ptp'))
 else:

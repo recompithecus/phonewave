@@ -1,6 +1,7 @@
 # Disposable guest policy only. The guarded caller supplies owner_* hooks.
 # No transport, gadget paths or client-selected actions here.
 session=0
+cleanup_pending=no
 lease_host=
 deadline=0
 
@@ -17,8 +18,15 @@ arm_session() {
         deadline=0
         return
     fi
-    lease_host=$(owner_identity)
-    [ -n "$lease_host" ] || exit 1
+    local identity
+    if ! identity=$(owner_identity) || [ -z "$identity" ] ||
+       { [ -n "$expected_host" ] && [ "$identity" != "$expected_host" ]; }; then
+        revoke_session disconnect
+        applied=no
+        return
+    fi
+    lease_host=$identity
+    cleanup_pending=no
     if [ "$deadline" = 0 ]; then
         clock_now
         deadline=$((now + duration))
@@ -29,7 +37,13 @@ arm_session() {
 
 revoke_session() {
     local reason=$1 old=$lease_host
+    cleanup_pending=yes
     owner_stop
+    if [ "$cleanup_pending" = failed ]; then
+        echo "REVOCATION FAILED session=$session reason=$reason" >&2
+        return 0
+    fi
+    cleanup_pending=no
     lease_host=
     deadline=0
     clock_now
@@ -40,9 +54,10 @@ revoke_session() {
 
 check_session() {
     local current
+    if [ "$cleanup_pending" = failed ]; then revoke_session retry; return; fi
     [ -n "$lease_host" ] || return 0
+    current=$(owner_identity 2>/dev/null) || current=
     clock_now
-    current=$(owner_identity 2>/dev/null || :)
     if [ "$current" != "$lease_host" ]; then
         revoke_session disconnect
     elif [ "$now" -ge "$deadline" ]; then
@@ -53,11 +68,13 @@ check_session() {
 }
 
 owner_listener_lost() {
-    if [ -n "$lease_host" ]; then revoke_session listener; fi
+    if [ -n "$lease_host" ] || [ "$cleanup_pending" != no ]; then revoke_session listener; fi
 }
 
 owner_dispatch() {
-    local verb name plan=unchanged applied=yes
+    local verb name plan=unchanged applied=yes expected_host=''
+    reply=failed
+    [ "$cleanup_pending" = no ] || return 0
     reply=invalid
     case "$1" in
         status) reply=$(owner_status); return ;;
@@ -69,13 +86,17 @@ owner_dispatch() {
     owner_plan "$verb" "$name"
     case $plan in
         deny) return 0 ;;
+        revoke)
+            revoke_session disable
+            [ "$cleanup_pending" = no ] || return 0 ;;
         change)
             owner_apply "$verb" "$name"
             if [ "$applied" != yes ]; then
                 revoke_session failure
                 return
             fi
-            arm_session ;;
+            arm_session
+            [ "$applied" = yes ] || return 0 ;;
         unchanged) ;;
         *) exit 1 ;;
     esac
