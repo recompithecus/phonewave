@@ -1,0 +1,34 @@
+#!/run/current-system/sw/bin/python3 -I
+"""BusyBox DHCP client hook inside the disposable computer namespace only."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+if (os.geteuid() or os.uname().nodename != 'phone' or
+        'scratch_usb_net=1' not in Path('/proc/cmdline').read_text().split() or
+        Path('/proc/1/comm').read_text().strip() != 'systemd' or
+        not Path('/run/synthetic-topology').is_file() or Path('/usb-test-initramfs').exists() or
+        not Path('/proc/self/ns/net').samefile('/run/netns/usb0') or
+        Path('/proc/self/ns/net').samefile('/proc/1/ns/net') or os.getenv('interface') != 'end'):
+    sys.exit('requires isolated computer')
+
+reason = sys.argv[1]
+if reason not in ('bound', 'renew'):
+    sys.exit(0)
+address = os.environ['ip']
+router = os.getenv('router', '').strip()
+dns = os.getenv('dns', '').strip()
+if (address != Path('/run/forward-peer').read_text() or
+        (router, dns) not in [('', ''), ('172.16.42.1', '192.0.2.2')]):
+    sys.exit('unexpected synthetic lease')
+
+ip = '/run/current-system/sw/bin/ip'
+if router:
+    subprocess.run([ip, 'route', 'replace', 'default', 'via', router, 'dev', 'end'], check=True)
+elif subprocess.check_output([ip, 'route', 'show', 'default', 'dev', 'end']):
+    subprocess.run([ip, 'route', 'del', 'default', 'dev', 'end'], check=True)
+Path('/etc/netns/usb0/resolv.conf').write_text('options attempts:1 timeout:1\n' +
+                                             (f'nameserver {dns}\n' if dns else ''))
+with Path('/run/forward-events').open('a') as stream:
+    print(reason, address, router or '-', dns or '-', os.getenv('lease'), file=stream)

@@ -1,0 +1,148 @@
+#!/bin/sh
+# PID 1 in the dedicated, diskless QEMU guest only.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] || exit 1
+export PATH=/bin
+set -eu
+mount -t proc proc /proc
+grep -qw usb_dummy_test /proc/cmdline || exit 1
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+trap 'echo USB-GUEST-FAILED; dmesg | tail -40; poweroff -f' EXIT
+. /load
+set -- /sys/class/udc/*
+[ "$#" = 1 ] && [ "$1" = /sys/class/udc/dummy_udc.0 ] && [ -e "$1" ] || exit 1
+[ ! -e /dev/sda ] || exit 1
+mount -t configfs configfs /sys/kernel/config
+mkdir /sys/kernel/config/usb_gadget/test
+cd /sys/kernel/config/usb_gadget/test
+echo 0x1d6b > idVendor
+echo 0x0104 > idProduct
+echo high-speed > max_speed
+mkdir configs/c.1
+
+wait_for() {
+    n=0
+    until "$@"; do
+        n=$((n + 1))
+        if [ "$n" -gt 100 ]; then echo "timeout: $*"; return 1; fi
+        sleep 0.1
+    done
+}
+
+. /guest-disk
+
+host_ro() {
+    cat /sys/block/sda/ro 2>/dev/null || echo absent
+}
+
+sample_disk() {
+    node=0
+    if [ -b /dev/sda ]; then node=1; fi
+    size=$(cat /sys/block/sda/size 2>/dev/null || echo absent)
+    ro=$(host_ro)
+}
+
+storage() {
+    local phase=${1:-service}
+    await_disk "$phase" || exit 1
+    [ "$(cat /sys/bus/usb/devices/1-1:1.0/bInterfaceClass)" = 08 ]
+    dd if=/dev/sda of=/readback bs=512 count=1 2>/read-error || { cat /read-error; exit 1; }
+    cmp /expected /readback
+    if dd if=/dev/zero of=/dev/sda bs=512 count=1 2>/error; then
+        echo "FAIL disk phase=$phase/write-refusal write succeeded" >&2
+        exit 1
+    fi
+    grep -iE "read-only|permission denied|operation not permitted" /error || {
+        echo "FAIL disk phase=$phase/write-refusal unexpected error" >&2
+        cat /error >&2
+        exit 1
+    }
+    dd if=/disk.img of=/readback bs=512 count=1 2>/read-error || { cat /read-error; exit 1; }
+    cmp /expected /readback
+    echo 'PASS disk: read-only, first sector matches, write refused, backing unchanged'
+}
+
+has_event() {
+    set -- "$interface"/*/input/input*/event*
+    [ "$#" = 1 ] && [ -e "$1" ]
+}
+
+hid() {
+    interface=/sys/bus/usb/devices/1-1:1.$1
+    wait_for test -e "$interface/driver"
+    [ "$(cat "$interface/bInterfaceClass")" = 03 ]
+    [ "$(basename "$(readlink "$interface/driver")")" = usbhid ]
+    wait_for has_event
+    for event in "$interface"/*/input/input*/event*; do
+        input=${event%/*}
+        echo "INPUT $2 $1 $(cat "$input/name")"
+        echo "HID driver $(basename "$(readlink "$input/../../driver")")"
+        for cap in abs key rel; do echo "BITS $cap $(cat "$input/capabilities/$cap")"; done
+        SYSTEMD_LOG_LEVEL=err udevadm test-builtin input_id "$(readlink -f "$event")"
+        echo END-INPUT
+    done
+    echo "PASS HID: interface $1 bound to usbhid"
+}
+
+disk_and_hid() {
+    [ "$(cat /sys/bus/usb/devices/1-1/bNumInterfaces)" -eq "$1" ]
+    storage "composite-$1/${fault:-none}"
+    hid 1 keyboard
+    hid 2 trackpad
+    hid 3 gamepad
+    echo "PASS disk and HID: $1 interfaces"
+}
+
+. /lifecycle.sh
+. /guest-backend
+. /guest-mtp
+dd if=/dev/zero of=/disk.img bs=1M count=2 2>/dev/null
+dd if=/expected of=/disk.img conv=notrunc 2>/dev/null
+chmod 400 /disk.img
+change enable disk
+storage initial
+change enable keyboard trackpad gamepad
+disk_and_hid 4
+failed_transfer setup 78
+failed_transfer early 1
+failed_transfer readiness 0
+[ "$rejected_endpoint" = mtp:/ffs/ep3 ]
+failed_transfer bound 137
+mtp_roundtrip 4
+probe_cleanup
+cmp /sample.txt /retained-4/export/sample.txt
+echo 'PASS restored: no MTP interface or responder, exported bytes retained'
+change disable disk
+hid 0 keyboard
+hid 1 trackpad
+hid 2 gamepad
+[ "$(cat /sys/bus/usb/devices/1-1/bNumInterfaces)" -eq 3 ]
+[ ! -e /sys/block/sda ]
+change disable keyboard trackpad gamepad
+mtp_roundtrip 0
+. /guest-album
+. /guest-lease
+. /guest-service
+. /guest-midi
+. /guest-ptp
+service_check TERM 0
+service_check KILL 137
+lease_check expiry
+lease_check disconnect
+midi_check listener 137 1
+midi_check expiry 0 2
+midi_check disconnect 0 2
+. /guest-endpoints
+endpoint_matrix
+ptp_check writable failure 0 78 0
+ptp_check crash responder 0 137 1
+ptp_check listener listener 137 0 1
+ptp_check expiry expiry 0 0 1
+ptp_check cut disconnect 0 0 2
+rmdir configs/c.1
+cd ..
+rmdir test
+trap - EXIT
+echo USB-GUEST-PASS
+poweroff -f

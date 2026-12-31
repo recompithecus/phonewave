@@ -1,0 +1,445 @@
+--- a/src/mtp.c
++++ b/src/mtp.c
+@@ -201,293 +201,4 @@
+ }
+ 
+-int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newhandle, uint32_t parent_handle, uint32_t storage_id)
+-{
+-	MTP_PACKET_HEADER * tmp_hdr;
+-	unsigned char *dataset_ptr;
+-	uint32_t objectformat,objectsize;
+-#ifdef DEBUG
+-	uint32_t type;
+-#endif
+-	unsigned char string_len;
+-	char tmp_str[256+1];
+-	uint16_t unicode_str[256+1];
+-	char * parent_folder;
+-	char * tmp_path;
+-	int tmp_path_len;
+-	uint32_t response_code;
+-	int i,ret_code,ret;
+-	fs_entry * entry;
+-	int file;
+-	filefoundinfo tmp_file_entry;
+-	char * real_path;
+-
+-	ret_code = MTP_RESPONSE_GENERAL_ERROR;
+-
+-	tmp_hdr = (MTP_PACKET_HEADER *)datain;
+-
+-	if(parent_handle == 0xFFFFFFFF)
+-		parent_handle = 0x00000000;
+-
+-	PRINT_DEBUG("Incoming dataset : %d bytes (raw) %d bytes, operation 0x%x, code 0x%x, tx_id: %x",size,tmp_hdr->length,tmp_hdr->operation,tmp_hdr->code ,tmp_hdr->tx_id );
+-
+-	if( check_storage_access( ctx, storage_id, 1, &response_code) )
+-		return response_code;
+-
+-	// The buffer still contains the previous dataset : never use more than what was received.
+-	if( size < (int)sizeof(MTP_PACKET_HEADER) + 0x35 )
+-		return size < 0 ? MTP_RESPONSE_INCOMPLETE_TRANSFER : MTP_RESPONSE_INVALID_DATASET;
+-
+-	dataset_ptr = (datain + sizeof(MTP_PACKET_HEADER));
+-
+-	if( size < (int)sizeof(MTP_PACKET_HEADER) + 0x35 + (int)peek(dataset_ptr,0x34, 1) * 2 )
+-		return MTP_RESPONSE_INVALID_DATASET;
+-
+-	switch( tmp_hdr->code )
+-	{
+-		case MTP_OPERATION_SEND_OBJECT_INFO:
+-			objectformat = peek(dataset_ptr, 0x04, 2);     // ObjectFormat Code
+-			if(objectformat==MTP_FORMAT_ASSOCIATION)
+-			{
+-				objectsize = peek(dataset_ptr, 0x08, 4);   // Object Compressed Size
+-				//parent = peek(dataset_ptr,0x26, 4);      // Parent Object (NR)
+-#ifdef DEBUG
+-				type = peek(dataset_ptr,0x2A, 2);          // Association Type
+-#else
+-				peek(dataset_ptr,0x2A, 2);                 // Association Type
+-#endif
+-
+-				string_len = peek(dataset_ptr,0x34, 1);    // File name
+-
+-				if(string_len > 255)
+-					string_len = 255;
+-
+-				memset(unicode_str,0,sizeof(unicode_str));
+-				for(i=0;i<string_len;i++)
+-				{
+-					unicode_str[i] = peek(dataset_ptr,0x35 + (i*2), 2);
+-				}
+-
+-				// A truncated name could be the name of another file.
+-				if( unicode2charstring(tmp_str, unicode_str, sizeof(tmp_str)) )
+-				{
+-					PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : Object name too long !");
+-					ret_code = MTP_RESPONSE_INVALID_DATASET;
+-					return ret_code;
+-				}
+-
+-				if (sanitize_name(tmp_str, sizeof(tmp_str) ) != 1 )
+-				{
+-					PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : Malformed object name !");
+-					ret_code = MTP_RESPONSE_INVALID_DATASET;
+-					return ret_code;
+-				}
+-
+-				PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : 0x%x objectformat Size %d, Parent 0x%.8x, type: %x, strlen %d str:%s",objectformat,objectsize,parent_handle,type,string_len,tmp_str);
+-
+-				ret_code = MTP_RESPONSE_INVALID_PARENT_OBJECT;
+-
+-				entry = get_entry_by_handle_and_storageid(ctx->fs_db, parent_handle,storage_id);
+-				if(entry)
+-				{
+-					if(entry->flags & ENTRY_IS_DIR)
+-					{
+-						ret_code = MTP_RESPONSE_GENERAL_ERROR;
+-
+-						tmp_path = NULL;
+-						tmp_path_len = 0;
+-
+-						parent_folder = build_full_path(ctx->fs_db, mtp_get_storage_root(ctx, entry->storage_id), entry);
+-
+-						if(parent_folder)
+-						{
+-							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Parent folder %s",parent_folder);
+-							tmp_path_len = strlen(parent_folder) + 1 + strlen(tmp_str) + 1;
+-							tmp_path = malloc(tmp_path_len);
+-						}
+-
+-						if(tmp_path)
+-						{
+-							snprintf(tmp_path,tmp_path_len,"%s/%s",parent_folder,tmp_str);
+-							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Creating %s ...",tmp_path);
+-
+-							ret = -1;
+-
+-							if(!set_storage_giduid(ctx, entry->storage_id))
+-							{
+-								ret = mkdir(tmp_path, 0777);
+-							}
+-
+-							restore_giduid(ctx);
+-
+-							if( ret )
+-							{
+-								PRINT_WARN("MTP_OPERATION_SEND_OBJECT_INFO : Can't create %s ...",tmp_path);
+-
+-								if(parent_folder)
+-									free(parent_folder);
+-
+-								free(tmp_path);
+-
+-								ret_code = MTP_RESPONSE_ACCESS_DENIED;
+-
+-								return ret_code;
+-							}
+-
+-							tmp_file_entry.isdirectory = 1;
+-							strcpy(tmp_file_entry.filename,tmp_str);
+-							tmp_file_entry.size = 0;
+-
+-							entry = add_entry(ctx->fs_db, &tmp_file_entry, parent_handle, storage_id);
+-
+-							if(entry)
+-							{
+-								*newhandle = entry->handle;
+-								ret_code = MTP_RESPONSE_OK;
+-							}
+-
+-							free(tmp_path);
+-						}
+-
+-						if(parent_folder)
+-							free(parent_folder);
+-					}
+-				}
+-			}
+-			else
+-			{
+-				objectsize = peek(dataset_ptr, 0x08, 4);   // Object Compressed Size
+-				//parent = peek(dataset_ptr,0x26, 4);      // Parent Object (NR)
+-#ifdef DEBUG
+-				type = peek(dataset_ptr,0x2A, 2);          // Association Type
+-#else
+-				peek(dataset_ptr,0x2A, 2);                 // Association Type
+-#endif
+-
+-				string_len = peek(dataset_ptr,0x34, 1);    // File name
+-
+-				memset(unicode_str,0,sizeof(unicode_str));
+-				for(i=0;i<string_len;i++)
+-				{
+-					unicode_str[i] = peek(dataset_ptr,0x35 + (i*2), 2);
+-				}
+-
+-				// A truncated name could be the name of another file.
+-				if( unicode2charstring(tmp_str, unicode_str, sizeof(tmp_str)) )
+-				{
+-					PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : Object name too long !");
+-					ret_code = MTP_RESPONSE_INVALID_DATASET;
+-					return ret_code;
+-				}
+-
+-				if (sanitize_name(tmp_str, sizeof(tmp_str) ) != 1 )
+-				{
+-					PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : Malformed object name !");
+-					ret_code = MTP_RESPONSE_INVALID_DATASET;
+-					return ret_code;
+-				}
+-
+-				PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : 0x%x objectformat Size %d, Parent 0x%.8x, type: %x, strlen %d str:%s",objectformat,objectsize,parent_handle,type,string_len,tmp_str);
+-
+-				ret_code = MTP_RESPONSE_INVALID_PARENT_OBJECT;
+-
+-				entry = get_entry_by_handle_and_storageid(ctx->fs_db, parent_handle,storage_id);
+-				if(entry)
+-				{
+-					if(entry->flags & ENTRY_IS_DIR)
+-					{
+-						ret_code = MTP_RESPONSE_GENERAL_ERROR;
+-
+-						parent_folder = build_full_path(ctx->fs_db, mtp_get_storage_root(ctx, entry->storage_id), entry);
+-
+-						tmp_path = NULL;
+-						tmp_path_len = 0;
+-						entry = NULL;
+-
+-						if(parent_folder)
+-						{
+-							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Parent folder %s",parent_folder);
+-							tmp_path_len = strlen(parent_folder) + 1 + strlen(tmp_str) + 1;
+-							tmp_path = malloc(tmp_path_len);
+-						}
+-
+-						if( tmp_path )
+-						{
+-							snprintf(tmp_path, tmp_path_len, "%s/%s",parent_folder,tmp_str);
+-							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Creating %s ...",tmp_path);
+-
+-							tmp_file_entry.isdirectory = 0;
+-							strcpy(tmp_file_entry.filename,tmp_str);
+-							tmp_file_entry.size = objectsize;
+-
+-							file = -1;
+-
+-							if(!set_storage_giduid(ctx, storage_id))
+-							{
+-								// The name may be an existing symbolic link : never write outside of the storage through it.
+-								// (A dangling link can't be resolved and is rejected by O_NOFOLLOW)
+-								real_path = realpath(tmp_path, NULL);
+-
+-								if( !real_path || ( is_path_in_storage(ctx->fs_db, mtp_get_storage_root(ctx, storage_id), real_path, storage_id) && !is_special_file(real_path) ) )
+-								{
+-									file = open(real_path ? real_path : tmp_path,
+-											O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE | O_NOFOLLOW | O_NONBLOCK,
+-											S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+-								}
+-
+-								free(real_path);
+-							}
+-
+-							restore_giduid(ctx);
+-
+-							if( file == -1)
+-							{
+-								PRINT_WARN("MTP_OPERATION_SEND_OBJECT_INFO : Can't create %s ...",tmp_path);
+-
+-								if(parent_folder)
+-									free(parent_folder);
+-
+-								free(tmp_path);
+-
+-								ret_code = MTP_RESPONSE_ACCESS_DENIED;
+-
+-								return ret_code;
+-							}
+-							close( file );
+-
+-							entry = add_entry(ctx->fs_db, &tmp_file_entry, parent_handle, storage_id);
+-
+-							free(tmp_path);
+-						}
+-
+-						if(entry)
+-						{
+-							ctx->SendObjInfoHandle = entry->handle;
+-							ctx->SendObjInfoSize = objectsize;
+-							ctx->SendObjInfoOffset = 0;
+-							*newhandle = entry->handle;
+-							ret_code = MTP_RESPONSE_OK;
+-						}
+-						else
+-						{
+-							ctx->SendObjInfoHandle = 0xFFFFFFFF;
+-							ctx->SendObjInfoSize = 0;
+-							ctx->SendObjInfoOffset = 0;
+-						}
+-
+-						if( parent_folder )
+-							free(parent_folder);
+-					}
+-				}
+-			}
+-
+-		break;
+-
+-		default :
+-		break;
+-	}
+-
+-	return ret_code;
+-}
+-
+ int check_and_send_USB_ZLP(mtp_ctx * ctx , int size)
+ {
+@@ -622,4 +333,9 @@
+ 	size = rawsize;
+ 
++	// A reservation is single-use and session-local. Never reuse it after
++	// a different operation, including a refused mutation.
++	if (ctx->fs_db && mtp_packet_hdr->code != MTP_OPERATION_SEND_OBJECT)
++		ctx->fs_db->upload.handle = 0;
++
+ 	if( mtp_packet_hdr->operation == MTP_CONTAINER_TYPE_DATA )
+ 	{
+@@ -694,12 +410,8 @@
+ 		break;
+ 
+-		case MTP_OPERATION_SEND_PARTIAL_OBJECT:
+ 		case MTP_OPERATION_SEND_OBJECT:
+ 			response_code = mtp_op_SendObject(ctx,mtp_packet_hdr,&size,(uint32_t*)&params,&params_size);
+ 		break;
+ 
+-		case MTP_OPERATION_DELETE_OBJECT:
+-			response_code = mtp_op_DeleteObject(ctx,mtp_packet_hdr,&size,(uint32_t*)&params,&params_size);
+-		break;
+ 
+ 		case MTP_OPERATION_GET_OBJECT_PROPS_SUPPORTED:
+@@ -715,7 +427,4 @@
+ 		break;
+ 
+-		case MTP_OPERATION_SET_OBJECT_PROP_VALUE:
+-			response_code = mtp_op_SetObjectPropValue(ctx,mtp_packet_hdr,&size,(uint32_t*)&params,&params_size);
+-		break;
+ 
+ 		case MTP_OPERATION_GET_OBJECT_PROP_LIST:
+@@ -727,15 +436,6 @@
+ 		break;
+ 
+-		case MTP_OPERATION_BEGIN_EDIT_OBJECT:
+-			response_code = mtp_op_BeginEditObject(ctx,mtp_packet_hdr,&size,(uint32_t*)&params,&params_size);
+-		break;
+-
+-		case MTP_OPERATION_END_EDIT_OBJECT:
+-			response_code = mtp_op_EndEditObject(ctx,mtp_packet_hdr,&size,(uint32_t*)&params,&params_size);
+-		break;
+-
+-		case MTP_OPERATION_TRUNCATE_OBJECT :
+-			response_code = mtp_op_TruncateObject(ctx,mtp_packet_hdr,&size,(uint32_t*)&params,&params_size);
+-		break;
++
++
+ 
+ 		default:
+--- a/src/mtp_support_def.c
++++ b/src/mtp_support_def.c
+@@ -40,10 +40,8 @@
+ 	MTP_OPERATION_GET_OBJECT                             ,//0x1009
+ 	//MTP_OPERATION_GET_THUMB                              ,//0x100A
+-	MTP_OPERATION_DELETE_OBJECT                          ,//0x100B
+ 	MTP_OPERATION_SEND_OBJECT_INFO                       ,//0x100C
+ 	MTP_OPERATION_SEND_OBJECT                            ,//0x100D
+ 	MTP_OPERATION_GET_DEVICE_PROP_DESC                   ,//0x1014
+ 	MTP_OPERATION_GET_DEVICE_PROP_VALUE                  ,//0x1015
+-	MTP_OPERATION_SET_DEVICE_PROP_VALUE                  ,//0x1016
+ 	//MTP_OPERATION_RESET_DEVICE_PROP_VALUE                ,//0x1017
+ 	MTP_OPERATION_GET_PARTIAL_OBJECT                     ,//0x101B
+@@ -51,13 +49,8 @@
+ 	MTP_OPERATION_GET_OBJECT_PROP_DESC                   ,//0x9802
+ 	MTP_OPERATION_GET_OBJECT_PROP_VALUE                  ,//0x9803
+-	MTP_OPERATION_SET_OBJECT_PROP_VALUE                  ,//0x9804
+ 	MTP_OPERATION_GET_OBJECT_PROP_LIST                   ,//0x9805
+ 	//MTP_OPERATION_GET_OBJECT_REFERENCES                  ,//0x9810
+ 	//MTP_OPERATION_SET_OBJECT_REFERENCES                  ,//0x9811
+ 	MTP_OPERATION_GET_PARTIAL_OBJECT_64                  ,//0x95C1
+-	MTP_OPERATION_SEND_PARTIAL_OBJECT                    ,//0x95C2
+-	MTP_OPERATION_TRUNCATE_OBJECT                        ,//0x95C3
+-	MTP_OPERATION_BEGIN_EDIT_OBJECT                      ,//0x95C4
+-	MTP_OPERATION_END_EDIT_OBJECT                         //0x95C5
+ };
+ 
+--- a/inc/mtp.h
++++ b/inc/mtp.h
+@@ -211,5 +211,4 @@
+ int build_response(mtp_ctx * ctx, uint32_t tx_id, uint16_t type, uint16_t status, void * buffer, int maxsize, void * datain,int size);
+ int check_and_send_USB_ZLP(mtp_ctx * ctx , int size);
+-int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newhandle, uint32_t parent_handle, uint32_t storage_id);
+ 
+ #define APP_VERSION "v2.0.0"
+--- a/inc/fs_handles_db.h
++++ b/inc/fs_handles_db.h
+@@ -71,5 +71,13 @@
+ } fs_entry_pool_block;
+ 
++typedef struct {
++	uint32_t handle, parent, storage, expected, tx;
++	int armed;
++	uint64_t generation;
++	char name[FS_HANDLE_MAX_FILENAME_SIZE + 1];
++} trial_upload;
++
+ typedef struct fs_handles_db_ {
++	trial_upload upload;
+ 	fs_entry * entry_list;
+ 	hash_node hash_table_by_name[HASH_TABLE_SIZE];   // Hash table by file name for performance improvement
+@@ -106,4 +114,5 @@
+ fs_entry * get_entry_by_wd(fs_handles_db * db, int watch_descriptor, fs_entry * entry_list);
+ fs_entry * get_entry_by_storageid( fs_handles_db * db, uint32_t storage_id, fs_entry * entry_list );
++fs_entry * alloc_reserved(fs_handles_db *db, filefoundinfo *info, uint32_t parent, uint32_t storage, uint32_t reserved);
+ fs_entry * add_entry(fs_handles_db * db, filefoundinfo *fileinfo, uint32_t parent, uint32_t storage_id);
+ fs_entry * search_entry(fs_handles_db * db, filefoundinfo *fileinfo, uint32_t parent, uint32_t storage_id);
+--- a/src/fs_handles_db.c
++++ b/src/fs_handles_db.c
+@@ -299,5 +299,5 @@
+ }
+ 
+-fs_entry * alloc_entry(fs_handles_db * db, filefoundinfo *fileinfo, uint32_t parent, uint32_t storage_id)
++fs_entry * alloc_reserved(fs_handles_db * db, filefoundinfo *fileinfo, uint32_t parent, uint32_t storage_id, uint32_t reserved)
+ {
+ 	fs_entry * entry;
+@@ -314,6 +314,5 @@
+ 	memset(entry, 0, sizeof(fs_entry));
+ 
+-	entry->handle = db->next_handle;
+-	db->next_handle++;
++	entry->handle = reserved ? reserved : db->next_handle++;
+ 	entry->parent = parent;
+ 	entry->storage_id = storage_id;
+@@ -324,5 +323,5 @@
+ 		memset(entry, 0, sizeof(fs_entry));
+ 		db->pool_free_count++;
+-		db->next_handle--;
++		if (!reserved) db->next_handle--;
+ 
+ 		return NULL;
+@@ -407,5 +406,5 @@
+ 		PRINT_DEBUG("add_entry : File not present - add entry (%s)",fileinfo->filename);
+ 
+-		entry = alloc_entry( db, fileinfo, parent, storage_id);
++		entry = alloc_reserved( db, fileinfo, parent, storage_id, 0);
+ 	}
+ 
+--- a/src/usb_gadget.c
++++ b/src/usb_gadget.c
+@@ -411,6 +411,8 @@
+ 		return;
+ 
+-	// Abort the ongoing transfer.
++	// Serialize disconnect with the atomic publication point.
++	pthread_mutex_lock(&mtp_context->cancel_mutex);
+ 	mtp_context->cancel_req = 2;
++	pthread_mutex_unlock(&mtp_context->cancel_mutex);
+ 
+ 	mtp_stop_thread( ctx->thread, &ctx->thread_running );

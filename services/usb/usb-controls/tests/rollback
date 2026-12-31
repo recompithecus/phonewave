@@ -1,0 +1,72 @@
+#!/bin/sh
+# In-memory backend only. No mounts, controller, files or subprocesses.
+set -eu
+cd "$(dirname "$0")"
+. ../lifecycle.sh
+bound=yes
+state=linked
+fault=remove
+attempts=0
+allowed() { [ "$1" = midi ]; }
+base_ok() { [ "$fault" != base ]; }
+absent() { [ "$state" = absent ]; }
+present() { [ "$state" = linked ]; }
+disconnect() {
+    attempts=$((attempts+1))
+    if [ "$fault" = stuck ] && [ "$state" = linked ]; then return 1; fi
+    bound=no
+}
+connect() {
+    if [ "$state" = partial ] || { [ "$fault" = remove ] && present; }; then
+        echo 'UNSAFE reconnect with incomplete removal' >&2
+        exit 90
+    fi
+    bound=yes
+    case $fault in
+        post|stuck) if present; then return 1; fi ;;
+        rebind|rollback) return 1 ;;
+    esac
+    return 0
+}
+prepare() {
+    [ "$bound" = no ] || exit 91
+    state=partial
+    case $fault in partial|rollback) return 1 ;; esac
+    state=linked
+}
+remove() {
+    [ "$bound" = no ] || exit 92
+    case $fault in remove) return 1 ;; lie) return 0 ;; esac
+    state=absent
+}
+expect() {
+    local want=$1 rc=0
+    shift
+    change "$@" || rc=$?
+    echo "CHECK $fault $* rc=$rc bound=$bound state=$state"
+    [ "$rc:$bound:$state" = "$want" ] || exit 93
+}
+expect 2:no:linked disable midi
+expect 2:no:linked disable midi
+fault=lie
+expect 2:no:linked disable midi
+fault=none
+expect 0:yes:absent disable midi
+before=$attempts
+expect 1:yes:absent disable rndis
+[ "$before" = "$attempts" ]
+fault=partial
+expect 1:yes:absent enable midi
+fault=post
+expect 1:yes:absent enable midi
+fault=stuck
+expect 2:yes:linked enable midi
+fault=rebind
+expect 2:no:absent disable midi
+fault=rollback
+expect 2:no:absent enable midi
+fault=base
+expect 2:no:absent disable midi
+fault=none
+expect 0:yes:absent disable midi
+echo ROLLBACK-PASS

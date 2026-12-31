@@ -1,0 +1,89 @@
+{ dual, rndis ? false }:
+assert !(dual && rndis);
+let
+  # Standalone test dependencies only. No device flake or system configuration.
+  pin = {
+    lastModified = 1790185690;
+    narHash = "sha256-xJ+X4hBtOcAFGBOe5nAMyMUeF9foJBmIOu3NjBqBycU=";
+    owner = "NixOS";
+    repo = "nixpkgs";
+    rev = "4975466d324710c576dc11ad614684e6bd8cad8e";
+    type = "github";
+  };
+  pkgs = import (builtins.fetchTree pin) { system = "x86_64-linux"; };
+  # Read the actual guest controls, not copies in this test directory.
+  files = [
+    ./guest.py ./network.py ./reverse.py ./reverse-action
+    ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
+    ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
+    ../guest-dual ./dual_trial.py
+    ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
+  ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/trial.py ] else [ ./veth/usb_link.py ]);
+  trial = if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
+in
+pkgs.testers.runNixOSTest {
+  name = "usb-reverse";
+  nodes.phone = { lib, pkgs, ... }: {
+    virtualisation = {
+      memorySize = 768;
+      cores = 1;
+      vlans = lib.mkForce [];
+      qemu.networkingOptions = lib.mkForce [ "-nic none" ];
+    };
+    boot.kernelParams = [ "scratch_usb_net=1" ];
+    boot.kernel.sysctl = {
+      "net.ipv4.ip_forward" = 1;
+      "net.ipv6.conf.all.forwarding" = 1;
+    };
+    networking = {
+      useDHCP = false;
+      useNetworkd = true;
+      firewall.enable = false; # Synthetic baseline and probes are owned by the guest.
+    };
+    systemd.network.networks."10-usb" = {
+      matchConfig.Name = "usb0";
+      address = [ "172.16.42.1/24" "fd42::1/64" ];
+      networkConfig = {
+        DHCPServer = true;
+        ConfigureWithoutCarrier = true;
+        IPv6AcceptRA = false;
+        LinkLocalAddressing = "no";
+        IPv6DuplicateAddressDetection = 0;
+      };
+      dhcpServerConfig = { PoolOffset = 10; PoolSize = 20; EmitDNS = false; EmitRouter = false; };
+      linkConfig.RequiredForOnline = "no";
+    };
+    systemd.network.wait-online.enable = false;
+    services.openssh = {
+      enable = true;
+      openFirewall = false;
+      settings = { PermitRootLogin = "prohibit-password"; PasswordAuthentication = false;
+        KbdInteractiveAuthentication = false; AllowTcpForwarding = false; };
+      extraConfig = "AuthenticationMethods publickey\nPerSourcePenalties no";
+    };
+    environment.systemPackages = [ pkgs.nftables pkgs.iproute2 pkgs.python3 pkgs.openssh ];
+    environment.etc."usb-test-dhcp".source = pkgs.writeShellScript "lease" ''
+      if [ "$1" = bound ] || [ "$1" = renew ]; then
+        printf '%s|%s|%s\n' "$ip" "$router" "$dns" > /run/lease
+      fi
+    '';
+    environment.etc."busybox".source = "${pkgs.pkgsStatic.busybox}/bin/busybox";
+  };
+  testScript = ''
+    phone.start()
+    phone.wait_for_unit("systemd-networkd.service")
+    phone.wait_for_unit("sshd.service")
+    import base64
+    phone.succeed('mkdir -m 755 /etc/usb-test')
+    ${builtins.concatStringsSep "\n" (map (file: ''
+    payload = base64.b64encode(${builtins.toJSON (builtins.readFile file)}.encode()).decode()
+    phone.succeed(f"echo {payload} | base64 -d > /etc/usb-test/${builtins.baseNameOf file}")
+    '') files)}
+    phone.succeed("cd /etc/usb-test; printf %s " + base64.b64encode(${builtins.toJSON (builtins.readFile ./pins)}.encode()).decode() + " | base64 -d | sha256sum -c -")
+    phone.succeed('chmod 755 /etc/usb-test/forward-action /etc/usb-test/forward-lease /etc/usb-test/reverse-action /etc/usb-test/ssh-action')
+    status, report = phone.execute("rc=0; timeout 220 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=210s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/${trial} || rc=$?; cat /run/observe.log; exit $rc", timeout=230)
+    print(report, flush=True)
+    assert status == 0, status
+    phone.copy_from_machine("/run/cases.json")
+  '';
+}
