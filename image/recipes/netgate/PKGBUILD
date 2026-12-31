@@ -1,0 +1,16 @@
+# Phonewave's netgate (services/modem/netgate) for the phones. Build: image/pack netgate
+pkgname=netgate
+pkgdesc='Metered link policy for background apps'
+license=(MIT)
+_src=$startdir/../../../services/modem/netgate
+. "$startdir/../recipe.sh"
+depends=(glibc gcc-libs dbus polkit dmail)
+makedepends=(clang)
+
+build() {
+  make -C "$_src" TARGET=$TARGET
+}
+
+package() {
+  make -C "$_src" install TARGET=$TARGET DESTDIR="$pkgdir"
+}
