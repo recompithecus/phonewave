@@ -1,0 +1,18 @@
+# Bash helper sourced from tests/guest. Only the host imports Pillow.
+mkdir -p "$root"/{cam,ports}
+site=("$pillow"/lib/python*/site-packages)
+for image in first.JPG fresh.JPG; do
+    PYTHONPATH=${site[0]} python3 ptp-fixture.py "$root" "$image"
+done
+ptp=("$gp"/lib/libgphoto2/*/ptp2.so)
+usb=("$gp"/lib/libgphoto2_port/*/usb1.so)
+for binary in "$gp/lib/libgphoto2.so" "${ptp[0]}" "${usb[0]}"; do
+    install -D "$binary" "$root$binary"
+    "$loader" --list "$binary" > "$work/libs"
+    while read -r soname arrow path rest; do
+        if [[ $arrow == '=>' ]]; then install -D "$path" "$root$path"; fi
+    done < "$work/libs"
+done
+ln -s "$gp/lib/libgphoto2.so" "$root/gp.so"
+ln -s "${ptp[0]}" "$root/cam/ptp2.so"
+ln -s "${usb[0]}" "$root/ports/usb1.so"

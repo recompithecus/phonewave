@@ -1,0 +1,113 @@
+# Guest-only owner: the dummy host and device share a kernel. The host device
+# number is NOT a physical cable identity. Durations are synthetic test inputs.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+host=/sys/bus/usb/devices/1-1
+port=/sys/bus/usb/devices/1-0:1.0/usb1-port1/disable
+. /dispatch.sh
+. /guest-owner
+owner_bound() { [ -n "$(cat UDC)" ]; }
+owner_identity() { cat "$host/devnum"; }
+owner_healthy() { responder_alive; }
+owner_revoked() {
+    if [ "$fault" = cut ] && [ "$1" = disconnect ]; then album_fixture=/fresh.JPG; fi
+    if [ "$1" = expiry ]; then duration=32; fi
+}
+
+retire_export() {
+    if [ -d /data ]; then retain_export "lease-$session"; fi
+}
+
+owner_stop() {
+    local name fn
+    set --
+    for name in mtp ptp midi disk keyboard trackpad gamepad; do
+        fn=$(function_name "$name")
+        if [ -L "configs/c.1/$fn" ]; then set -- "$@" "$name"; fi
+    done
+    # A dead FFS child may have already detached its host. Reap it once;
+    # a nonzero wait status is distinct from a failure to remove resources.
+    if [ "$responder_kind" = ptp ] && ! responder_alive; then
+        stop_responder || [ -z "$responder" ] || exit 1
+        if [ "$responder_status" != 0 ]; then reason=responder; fi
+    fi
+    if [ "$#" -gt 0 ]; then
+        change disable "$@" || { stop_responder || :; echo 'revocation failed' >&2; exit 1; }
+    fi
+    [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -z "$responder" ] || exit 1
+    retire_export
+    if [ -d /album ]; then retire_album; fi
+}
+
+# Independent observations from the virtual host. No PID 1 change calls here.
+lease_client() {
+    local scenario=$1 original new
+    request owner status 'ok off'
+    if [ "$scenario" = disconnect ]; then
+        request owner 'enable disk' 'ok disk'
+        storage
+        original=$(cat "$host/devnum")
+        request owner 'enable mtp' 'ok disk,mtp'
+        [ "$(cat "$host/devnum")" != "$original" ]
+        [ "$(cat /sys/bus/usb/devices/1-1:1.1/interface)" = MTP ]
+        storage
+        original=$(cat "$host/devnum")
+        request owner 'disable disk' failed
+        request owner 'enable keyboard' failed
+        request owner 'enable ptp' failed
+        request owner 'disable ptp' failed
+        [ ! -e /album ]
+        request owner 'enable midi' failed
+        request owner 'disable midi' failed
+        request owner status 'ok disk,mtp'
+        [ "$(cat "$host/devnum")" = "$original" ]
+        echo 'PASS planned reconfiguration: disk still accessible alongside MTP'
+    else
+        request owner 'enable mtp' 'ok mtp'
+    fi
+    original=$(cat "$host/devnum")
+    (cd /; export LANG=C.UTF-8 GCONV_PATH=/gconv
+     timeout 10 mtp-sendfile /sample.txt / >/lease-upload.log
+     grep 'New file ID: 1$' /lease-upload.log
+     cmp /sample.txt /data/export/sample.txt)
+    if [ "$scenario" = disconnect ]; then
+        echo 'HOST disabling virtual root hub port, without changing UDC'
+        echo 1 > "$port"
+        wait_for test ! -e "$host"
+    fi
+    # No socket request triggers revocation. Wait for owner cleanup first.
+    wait_for test ! -e /data
+    [ -z "$(cat UDC)" ]
+    [ ! -e /sys/block/sda ]
+    [ ! -e "$host" ]
+    if [ "$scenario" = disconnect ]; then echo 0 > "$port"; fi
+    sleep 1
+    request owner status 'ok off'
+    [ ! -e "$host" ]
+    [ ! -e /ffs ]
+    echo "PASS $scenario: no automatic access, prior host=$original"
+    request owner 'enable mtp' 'ok mtp'
+    new=$(cat "$host/devnum")
+    [ "$original" != "$new" ]
+    [ ! -e /data/export/sample.txt ]
+    # Old object handle must not yield the old file in a fresh session.
+    (cd /; export LANG=C.UTF-8 GCONV_PATH=/gconv
+     timeout 10 mtp-getfile 1 /stale.txt || [ "$?" -lt 124 ]
+     [ ! -s /stale.txt ]
+     transfer_operation 0
+     rm /returned.txt)
+    request owner 'disable mtp' 'ok off'
+    echo "PASS fresh authorization after $scenario: host=$new old object absent and new roundtrip passed"
+    kill -TERM "$listener"
+}
+
+lease_check() {
+    local initial=$session
+    supervise_service "$1"
+    [ "$listener_status" = 0 ]
+    [ "$last_reason" = "$1" ]
+    [ "$session" = "$((initial + 2))" ]
+    probe_mtp_absent
+    cmp /sample.txt "/retained-lease-$((initial + 1))/export/sample.txt"
+    cmp /sample.txt "/retained-lease-$session/export/sample.txt"
+    echo "PASS lease $1: both exports retained separately"
+}
