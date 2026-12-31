@@ -161,6 +161,10 @@ def isolated():
     return 'UP' not in flags and not addresses() and not lease_file.exists()
 
 
+def restore_trial():
+    cmd('nft','-f','-',data='destroy table inet trial\n'+(root/'baseline').read_text())
+
+
 def revoke(attempt):
     errors=[]
     try:
@@ -183,7 +187,7 @@ def revoke(attempt):
     except (OSError,RuntimeError,sp.SubprocessError) as exc:
         errors.append(str(exc))
     if not fallback:
-        try:cmd('nft','-f','-',data='destroy table inet trial\n'+(root/'baseline').read_text())
+        try:restore_trial()
         except (OSError,RuntimeError,sp.SubprocessError) as exc:errors.append(str(exc))
     hold.parent.mkdir(parents=True,exist_ok=True)
     hold.write_text(locked if fallback else neutral)
