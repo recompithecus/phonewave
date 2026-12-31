@@ -110,28 +110,38 @@ def old(flows):
         record('old session gone ' + host, p.wait(6) == 255 and p.stdout.read() == '')
 
 
-if (not __debug__ or Path(__file__).resolve() != Path('/etc/usb-test/trial.py')
-        or sys.argv[1:] not in ([], ['input-only'])):
-    raise SystemExit('requires guarded RNDIS trial')
-cmd(
-    'nft',
-    '-f',
-    '-',
-    data="""table inet early {
+def prepare_synthetic():
+    cmd(
+        'nft',
+        '-f',
+        '-',
+        data="""table inet early {
  chain incoming {type filter hook input priority -320; policy accept; iifname "usb0" tcp dport 22 drop;}
  chain outgoing {type filter hook output priority -320; policy accept; oifname "usb0" tcp sport 22 drop;}
 }""",
-)
-rules = cmd('nft', '-n', 'list', 'table', 'inet', 'early').stdout
-record(
-    'SSH denied before USB bind and peer activation',
-    all(
-        rule in rules
-        for rule in ('iifname "usb0" tcp dport 22 drop', 'oifname "usb0" tcp sport 22 drop')
-    ),
-)
-policy()
-gadget()
+    )
+    rules = cmd('nft', '-n', 'list', 'table', 'inet', 'early').stdout
+    record(
+        'SSH denied before USB bind and peer activation',
+        all(
+            rule in rules
+            for rule in ('iifname "usb0" tcp dport 22 drop', 'oifname "usb0" tcp sport 22 drop')
+        ),
+    )
+    policy()
+    gadget()
+
+
+if (not __debug__ or Path(__file__).resolve() != Path('/etc/usb-test/trial.py')
+        or sys.argv[1:] not in ([], ['input-only'], ['scoped'], ['trusted'])):
+    raise SystemExit('requires guarded RNDIS trial')
+profile = sys.argv[1] if len(sys.argv) == 2 else None
+compat = profile in ('scoped', 'trusted')
+if compat:
+    from firewall_trial import prepare
+    prepare(profile)
+else:
+    prepare_synthetic()
 topology(rndis=True)
 port, num, addr = move()
 print('PORT', port, num, addr)
@@ -142,7 +152,8 @@ import ssh_trial as s
 s.net.install()
 s.gate.disable()
 assert s.gate.state() == 'off'
-cmd('nft', 'delete', 'table', 'inet', 'early')
+if not compat:
+    cmd('nft', 'delete', 'table', 'inet', 'early')
 Path('/run/ssh-echo.py').write_text(s.REMOTE)
 sentinel = start(*ssh_cmd('vpn', 'fd45::1'), 'cat')
 server = start(*peer('uplink'), sys.executable, '-c', SERVER)
@@ -150,8 +161,11 @@ assert server.stdout.readline().strip() == 'ready'
 wireless = start(sys.executable, '-c', CLIENT, '192.0.2.2')
 guard = protected()
 controls('initial')
-if sys.argv[1:] == ["input-only"]:
-    from input_trial import exercise
+if profile is not None:
+    if compat:
+        from firewall_trial import exercise
+    else:
+        from input_trial import exercise
     exercise(s, controls, addr)
     Path('/run/cases.json').write_text(json.dumps(cases))
     for p in procs:

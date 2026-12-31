@@ -1,0 +1,16 @@
+table inet usb_local {
+ chain usb_only {
+  meta nfproto ipv4 udp dport 67 accept
+  icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+  tcp dport 22 return
+  drop
+ }
+ chain inbound {
+  type filter hook input priority -50; policy accept;
+  iifname "usb0" jump usb_only
+ }
+}
+table inet usb_ssh {
+ chain bootstrap { type filter hook input priority -310; policy accept; iifname "usb0" tcp dport 22 drop; }
+ chain outbound { type filter hook output priority -310; policy accept; oifname "usb0" tcp sport 22 drop; }
+}

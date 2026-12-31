@@ -1,7 +1,10 @@
-{ dual, rndis ? false, inputOnly ? false }:
+{ dual, rndis ? false, inputOnly ? false, firewall ? null }:
+assert firewall == null || (rndis && !inputOnly && builtins.elem firewall [ "scoped" "trusted" ]);
 assert !inputOnly || rndis;
 assert !(dual && rndis);
 let
+  compat = firewall != null;
+  trusted = firewall == "trusted";
   # Standalone test dependencies only. No device flake or system configuration.
   pin = {
     lastModified = 1790185690;
@@ -19,12 +22,14 @@ let
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py ./owner-hooks ./dual-records
     ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
-  ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/dummy_gadget.py ./rndis/trial.py ] else [ ./veth/usb_link.py ]);
-  trial = if inputOnly then "trial.py input-only" else if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
+  ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/dummy_gadget.py ./rndis/trial.py ] else [ ./veth/usb_link.py ])
+    ++ pkgs.lib.optionals compat [ ./rndis/bind.py ./rndis/firewall_trial.py ];
+  trial = if compat then "trial.py ${firewall}" else if inputOnly then "trial.py input-only" else if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
 in
 pkgs.testers.runNixOSTest {
   name = "usb-reverse";
   nodes.phone = { lib, pkgs, ... }: {
+    imports = lib.optional compat ./compat.nix;
     virtualisation = {
       memorySize = 768;
       cores = 1;
@@ -39,8 +44,20 @@ pkgs.testers.runNixOSTest {
     networking = {
       useDHCP = false;
       useNetworkd = true;
-      firewall.enable = false; # Synthetic baseline and probes are owned by the guest.
-    };
+    } // (if compat then {
+      nftables.enable = true;
+      nftables.flushRuleset = false;
+      firewall = {
+        enable = true;
+        trustedInterfaces = lib.optional trusted "usb0";
+        interfaces.vpn = { allowedTCPPorts = [ 22 18083 ]; allowedUDPPorts = [ 67 18083 ]; };
+        interfaces.uplink = { allowedTCPPorts = [ 18083 ]; allowedUDPPorts = [ 67 18083 ]; };
+        extraInputRules = lib.optionalString (!trusted) ''
+          iifname "usb0" meta nfproto ipv4 udp dport 67 accept
+          iifname "usb0" tcp dport 22 accept
+        '';
+      };
+    } else { firewall.enable = false; });
     systemd.network.networks."10-usb" = {
       matchConfig.Name = "usb0";
       address = [ "172.16.42.1/24" "fd42::1/64" ];
@@ -57,7 +74,7 @@ pkgs.testers.runNixOSTest {
     systemd.network.wait-online.enable = false;
     services.openssh = {
       enable = true;
-      openFirewall = false;
+      openFirewall = trusted;
       settings = { PermitRootLogin = "prohibit-password"; PasswordAuthentication = false;
         KbdInteractiveAuthentication = false; AllowTcpForwarding = false; };
       extraConfig = "AuthenticationMethods publickey\nPerSourcePenalties no";
