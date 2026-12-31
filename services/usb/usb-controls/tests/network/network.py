@@ -27,10 +27,15 @@ def cmd(*args,data=None,check=True):
 sys.path.insert(0, str(kit))
 from usb_link import validate
 
-validate(cmd, link)
-for dev in ('vpn','uplink','other'):
+
+def require_veth(dev):
     info=json.loads(cmd('ip','-j','-d','link','show',dev).stdout)[0]
     if info['linkinfo']['info_kind']!='veth':raise SystemExit('unexpected interface')
+
+
+validate(require_veth, link)
+for dev in ('vpn','uplink','other'):
+    require_veth(dev)
 
 
 def until(check):
@@ -41,6 +46,7 @@ def until(check):
 
 
 def identity():
+    validate(require_veth, link)
     try:
         value=int((link/'ifindex').read_text())
         if value>0 and int((link/'carrier').read_text())==1:return str(value)

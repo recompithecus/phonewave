@@ -1,4 +1,5 @@
-{ dual }:
+{ dual, rndis ? false }:
+assert !(dual && rndis);
 let
   # Standalone test dependencies only. No device flake or system configuration.
   pin = {
@@ -12,13 +13,13 @@ let
   pkgs = import (builtins.fetchTree pin) { system = "x86_64-linux"; };
   # Read the actual guest controls, not copies in this test directory.
   files = [
-    ./veth/usb_link.py
     ./guest.py ./network.py ./reverse.py ./reverse-action
     ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py
     ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
-  ];
+  ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/trial.py ] else [ ./veth/usb_link.py ]);
+  trial = if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
 in
 pkgs.testers.runNixOSTest {
   name = "usb-reverse";
@@ -80,7 +81,7 @@ pkgs.testers.runNixOSTest {
     '') files)}
     phone.succeed("cd /etc/usb-test; printf %s " + base64.b64encode(${builtins.toJSON (builtins.readFile ./pins)}.encode()).decode() + " | base64 -d | sha256sum -c -")
     phone.succeed('chmod 755 /etc/usb-test/forward-action /etc/usb-test/forward-lease /etc/usb-test/reverse-action /etc/usb-test/ssh-action')
-    status, report = phone.execute("rc=0; timeout 220 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=210s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/reverse.py${if dual then " dual" else ""} || rc=$?; cat /run/observe.log; exit $rc", timeout=230)
+    status, report = phone.execute("rc=0; timeout 220 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=210s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/${trial} || rc=$?; cat /run/observe.log; exit $rc", timeout=230)
     print(report, flush=True)
     assert status == 0, status
     phone.copy_from_machine("/run/cases.json")

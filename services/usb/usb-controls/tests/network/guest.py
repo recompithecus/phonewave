@@ -43,9 +43,11 @@ def record(name, passed):
     cases.append({'case': name, 'result': 'passed'})
 
 
-def topology():
+def topology(*, rndis=False):
     for name, prefixes in links.items():
         cmd('ip', 'netns', 'add', name)
+        if rndis and name == 'usb0':
+            continue  # The dummy host interface moves here before activation.
         cmd('ip', 'link', 'add', name, 'type', 'veth', 'peer', 'name', 'end', 'netns', name)
         cmd('ip', 'link', 'set', name, 'up')
         for dev in ('lo', 'end'):
