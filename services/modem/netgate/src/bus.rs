@@ -151,7 +151,9 @@ impl Service {
             self.filter
                 .collect(&mut self.policy, &now, now.uptime.saturating_sub(self.last))?;
         self.last = now.uptime;
-        let update = source == Source::Event || counts || self.cycle != cycle;
+        let reconcile = source == Source::Event || self.cycle != cycle;
+        let pruned = reconcile && self.policy.prune(&self.filter.apps, cycle);
+        let update = reconcile || counts;
         self.cycle = cycle;
         let mut reached = Vec::new();
         for (id, app) in &mut self.policy.apps {
@@ -162,6 +164,7 @@ impl Service {
         }
         self.dirty |= counts || !reached.is_empty();
         if flush
+            || pruned
             || !reached.is_empty()
             || (self.dirty && self.saved.elapsed() >= Duration::from_secs(300))
         {
@@ -179,7 +182,8 @@ impl Service {
             source,
             self.online,
             Instant::now(),
-        ) {
+        ) || pruned
+        {
             Self::apps_changed(e).await?;
         }
         Ok(())

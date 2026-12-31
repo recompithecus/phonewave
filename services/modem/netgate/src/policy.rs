@@ -21,11 +21,24 @@ pub struct App {
     #[serde(default)]
     override_cycle: Option<i64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub mobile: bool,
     pub background: u8,
     pub limit: u64,
+}
+impl Policy {
+    pub fn prune(&mut self, apps: &Apps, cycle: (i64, i64)) -> bool {
+        let registered: HashSet<_> = apps.registered.values().collect();
+        let before = self.apps.len();
+        self.apps.retain(|id, app| {
+            registered.contains(id)
+                || app.settings != Settings::default()
+                || app.override_cycle == Some(cycle.0)
+                || app.history.counts(cycle) != [0, 0]
+        });
+        self.apps.len() != before
+    }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -163,5 +176,41 @@ mod tests {
             ..Settings::default()
         });
         assert_eq!(app.state(1, true, false, 120), State::Limit);
+    }
+
+    #[test]
+    fn forgets_empty_defaults_only_after_unregistering() {
+        let mut p = Policy::default();
+        p.apps.entry("proof".into()).or_default();
+        let mut apps = Apps::default();
+        apps.registered.insert(1, "proof".into());
+        assert!(!p.prune(&apps, (1, 2)));
+        apps.registered.clear();
+        assert!(p.prune(&apps, (1, 2)));
+        assert!(p.apps.is_empty());
+    }
+    #[test]
+    fn keeps_custom_settings_without_traffic() {
+        let mut p = Policy::default();
+        p.apps.entry("off".into()).or_default().settings.mobile = false;
+        p.apps
+            .entry("always".into())
+            .or_default()
+            .settings
+            .background = 1;
+        p.apps.entry("limited".into()).or_default().settings.limit = 100;
+        p.apps.entry("override".into()).or_default().override_cycle = Some(1);
+        assert!(!p.prune(&Apps::default(), (1, 2)));
+    }
+    #[test]
+    fn keeps_current_cycle_bytes() {
+        let now = crate::clock::now();
+        let mut p = Policy::default();
+        p.apps
+            .entry("mail".into())
+            .or_default()
+            .history
+            .record(&now, 0, [0, 1]);
+        assert!(!p.prune(&Apps::default(), now.cycle(None)));
     }
 }

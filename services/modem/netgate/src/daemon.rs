@@ -115,6 +115,12 @@ pub async fn run(conn: Connection, network: Connection) -> Result<()> {
         .await?;
     let interface = conn.object_server().interface::<_, Service>(PATH).await?;
     let emitter = interface.signal_emitter();
+    // Clean the saved list before the first client can read it, even offline.
+    interface
+        .get_mut()
+        .await
+        .refresh(emitter, Source::Event, false)
+        .await?;
     conn.request_name(BUS_NAME).await?;
     let mut next = Instant::now();
     loop {
