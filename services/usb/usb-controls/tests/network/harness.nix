@@ -1,4 +1,5 @@
-{ dual, rndis ? false, inputOnly ? false, firewall ? null }:
+{ dual, rndis ? false, inputOnly ? false, firewall ? null, cold ? null }:
+assert cold == null || (firewall == "scoped" && builtins.elem cold [ "healthy" "fault" ]);
 assert firewall == null || (rndis && !inputOnly && builtins.elem firewall [ "scoped" "trusted" ]);
 assert !inputOnly || rndis;
 assert !(dual && rndis);
@@ -29,14 +30,14 @@ in
 pkgs.testers.runNixOSTest {
   name = "usb-reverse";
   nodes.phone = { lib, pkgs, ... }: {
-    imports = lib.optional compat ./compat.nix;
+    imports = lib.optional compat (import ./compat.nix { automatic = cold != null; });
     virtualisation = {
       memorySize = 768;
       cores = 1;
       vlans = lib.mkForce [];
       qemu.networkingOptions = lib.mkForce [ "-nic none" ];
     };
-    boot.kernelParams = [ "scratch_usb_net=1" ];
+    boot.kernelParams = [ "scratch_usb_net=1" ] ++ lib.optional (cold == "fault") "scratch_fw_fault=1";
     boot.kernel.sysctl = {
       "net.ipv4.ip_forward" = 1;
       "net.ipv6.conf.all.forwarding" = 1;
@@ -87,7 +88,9 @@ pkgs.testers.runNixOSTest {
     '';
     environment.etc."busybox".source = "${pkgs.pkgsStatic.busybox}/bin/busybox";
   };
-  testScript = ''
+  testScript = if cold != null then
+    "profile = ${builtins.toJSON cold}\n" + builtins.readFile ./cold.py
+  else ''
     phone.start()
     phone.wait_for_unit("systemd-networkd.service")
     phone.wait_for_unit("sshd.service")

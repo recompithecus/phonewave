@@ -1,5 +1,8 @@
+{ automatic }:
 { pkgs, lib, ... }:
 let
+  dependencies = lib.optional automatic "usb-test-kit.service"
+    ++ [ "usb-boundary.service" "nftables.service" "sys-kernel-config.mount" ];
   preflight = pkgs.writeShellScript "check-generated-firewall" ''
     set -eu
     # Inspect the real generated ExecStart, not a separately rendered table.
@@ -12,8 +15,29 @@ let
     echo "PASS $rules" >>/run/fw-events
   '';
 in {
+  # Real files, not symlinks: the guest guards check their resolved paths.
+  systemd.services.usb-test-kit = lib.mkIf automatic {
+    after = [ "local-fs.target" ];
+    unitConfig.DefaultDependencies = false;
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+    script = ''
+      set -eu
+      mkdir -m 755 /etc/usb-test
+      ${lib.concatMapStringsSep "\n" (file: "install -m444 ${file} /etc/usb-test/${builtins.baseNameOf file}")
+        [ ./guest.py ./input_policy.py ./rndis/bind.py ./rndis/usb_link.py ./rndis/dummy_gadget.py ]}
+      echo KIT >>/run/fw-events
+    '';
+  };
   systemd.services.nftables.serviceConfig = {
-    ExecStartPre = [ preflight ];
+    ExecStartPre = lib.optional automatic (pkgs.writeShellScript "cold-boot-fixture" ''
+      set -eu
+      case " $(< /proc/cmdline) " in
+        *' scratch_fw_fault=1 '*)
+          test ! -e /var/lib/nftables/deletions.nft
+          echo 'not valid guest firewall syntax' >/var/lib/nftables/deletions.nft
+          echo FAULT >>/run/fw-events ;;
+      esac
+    '') ++ [ preflight ];
     ExecReload = lib.mkBefore [ preflight ];
   };
   systemd.services.usb-boundary = {
@@ -30,8 +54,12 @@ in {
     '';
   };
   systemd.services.usb-bind = {
-    after = [ "usb-boundary.service" "nftables.service" "sys-kernel-config.mount" ];
-    requires = [ "usb-boundary.service" "nftables.service" "sys-kernel-config.mount" ];
+    # sysinit requests the bind, but must not wait for the later firewall.
+    wantedBy = lib.optional automatic "sysinit.target";
+    unitConfig.DefaultDependencies = lib.mkIf automatic false;
+    before = lib.optional automatic "systemd-networkd.service";
+    after = dependencies;
+    requires = dependencies;
     serviceConfig = {
       Type = "oneshot"; RemainAfterExit = true;
       ExecStart = "/run/current-system/sw/bin/python3 -BS /etc/usb-test/bind.py";
