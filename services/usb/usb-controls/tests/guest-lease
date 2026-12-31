@@ -17,10 +17,13 @@ retire_export() {
     if [ -d /data ]; then retain_export "lease-$session"; fi
 }
 
+owner_stopped() { [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -z "$responder" ]; }
+
 owner_stop() {
     local name fn
     set --
     for name in mtp ptp midi disk keyboard trackpad gamepad; do
+        owner_known "$name" || continue
         fn=$(function_name "$name")
         if [ -L "configs/c.1/$fn" ]; then set -- "$@" "$name"; fi
     done
@@ -33,7 +36,7 @@ owner_stop() {
     if [ "$#" -gt 0 ]; then
         change disable "$@" || { stop_responder || :; echo 'revocation failed' >&2; exit 1; }
     fi
-    [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -z "$responder" ] || exit 1
+    owner_stopped || exit 1
     retire_export
     if [ -d /album ]; then retire_album; fi
 }

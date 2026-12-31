@@ -74,10 +74,7 @@ echo 250 > configs/c.1/MaxPower
 fault=no
 owner_bound() { [ -L configs/c.1/midi.trial ]; }
 owner_known() { [ "$1" = midi ]; }
-owner_stop() {
-    if owner_bound; then change disable midi || exit 1; fi
-    [ "$(cat UDC)" = dummy_udc.0 ] && [ ! -e functions/midi.trial ] || exit 1
-}
+owner_stopped() { [ "$(cat UDC)" = dummy_udc.0 ] && [ ! -e functions/midi.trial ]; }
 connect() {
     if [ "$fault" = arm ] && owner_bound; then
         [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -d functions/midi.trial ] || exit 1
