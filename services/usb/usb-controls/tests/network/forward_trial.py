@@ -223,6 +223,10 @@ def losses(client, controls, owner):
 
 
 def scenario(controls):
+    # Take the baseline only once the other veth links have finished DAD.
+    net.until(lambda: all('scope link' in cmd('ip', '-6', 'addr', 'show', 'dev', dev, 'scope',
+                                              'link', '-tentative').stdout
+                          for dev in ('uplink', 'other', 'vpn')))
     before = snapshot()
     gate.base.write_text(gate.installed())
     gate.disable()
@@ -258,5 +262,13 @@ def scenario(controls):
     (resolver.parent / 'nsswitch.conf').unlink()
     gate.profile.unlink()
     cmd('networkctl', 'reload')
-    net.until(lambda: snapshot() == before)
+    # Remove only the trial's static source if networkd kept it on reload.
+    cmd('ip', '-6', 'addr', 'flush', 'dev', 'usb0', 'to', 'fe80::1/128')
+    try:
+        net.until(lambda: snapshot() == before)
+    except TimeoutError:
+        for old, new in zip(before, snapshot()):
+            if old != new:
+                print('forward restoration mismatch', repr(old), repr(new))
+        raise
     record('forward phone routes rules resolver and firewall restored', gate.installed() == gate.base.read_text())
