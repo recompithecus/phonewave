@@ -1,0 +1,19 @@
+# Stage only the pinned guest clients and the isolated responder.
+mkdir -p "$root/sandbox"/{ffs,data}
+# libmtp converts between UTF-8 and MTP UTF-16 filenames via iconv.
+install -D "$libc/lib/gconv/gconv-modules" "$root/gconv/gconv-modules"
+install -D "$libc/lib/gconv/UTF-16.so" "$root/gconv/UTF-16.so"
+install -D "$loader" "$root/sandbox$loader"
+install -m555 "$responder/bin/umtprd" "$root/sandbox/umtprd"
+"$loader" --list "$responder/bin/umtprd" > "$work/libs"
+while read -r soname arrow path rest; do
+    if [[ $arrow == "=>" ]]; then install -D "$path" "$root/sandbox$path"; fi
+done < "$work/libs"
+for binary in "$mtp/bin/mtp-"{sendfile,getfile}; do
+    install -D "$binary" "$root$binary"
+    ln -s "$binary" "$root/bin/${binary##*/}"
+    "$loader" --list "$binary" > "$work/libs"
+    while read -r soname arrow path rest; do
+        if [[ $arrow == "=>" ]]; then install -D "$path" "$root$path"; fi
+    done < "$work/libs"
+done

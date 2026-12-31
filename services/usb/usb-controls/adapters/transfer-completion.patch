@@ -1,0 +1,248 @@
+--- a/inc/mtp.h
++++ b/inc/mtp.h
+@@ -176,6 +176,7 @@
+ 	int default_gid;
+ 
+-	volatile int cancel_req;
+-	volatile int transferring_file_data;
++	_Atomic int cancel_req;
++	_Atomic uint64_t cancel_generation;
++	_Atomic int transferring_file_data;
+ 
+ 	pthread_mutexattr_t cancel_mutex_attr;
+@@ -183,4 +184,36 @@
+ 
+ }mtp_ctx;
++
++// The bulk worker owns transitions. The control thread requests cancellation.
++static inline void transfer_enter_locked(mtp_ctx *ctx, int active)
++{
++	ctx->transferring_file_data = active;
++}
++
++static inline int transfer_leave_locked(mtp_ctx *ctx)
++{
++	ctx->transferring_file_data = 0;
++	int cancelled = ctx->cancel_req;
++	ctx->cancel_req = 0;
++	return cancelled;
++}
++
++static inline uint64_t transfer_begin(mtp_ctx *ctx)
++{
++	pthread_mutex_lock(&ctx->cancel_mutex);
++	uint64_t generation = ctx->cancel_generation;
++	transfer_enter_locked(ctx, 1);
++	pthread_mutex_unlock(&ctx->cancel_mutex);
++	return generation;
++}
++
++static inline int transfer_end(mtp_ctx *ctx)
++{
++	pthread_mutex_lock(&ctx->cancel_mutex);
++	int cancelled = transfer_leave_locked(ctx);
++	pthread_mutex_unlock(&ctx->cancel_mutex);
++	return cancelled;
++}
++
+ 
+ mtp_ctx * mtp_init_responder();
+--- a/src/usb_gadget.c
++++ b/src/usb_gadget.c
+@@ -417,6 +417,5 @@
+ 	ctx->thread_not_started = 1;
+ 
+-	mtp_context->transferring_file_data = 0;
+-	mtp_context->cancel_req = 0;
++	transfer_end(mtp_context);
+ }
+ 
+@@ -534,16 +533,14 @@
+ 			PRINT_DEBUG("MTP_REQ_CANCEL !");
+ 
+-			if( !pthread_mutex_lock( &mtp_context->cancel_mutex ) )
+-			{
+-				if(mtp_context->transferring_file_data)
+-				{
+-					mtp_context->cancel_req = 2;
+-					pthread_kill(ctx->thread, SIGUSR1);
+-				}
+-				else
+-					mtp_context->cancel_req = 0;
+-
+-				pthread_mutex_unlock( &mtp_context->cancel_mutex );
+-			}
++			// Invalidate even a command waiting for its first data packet.
++			// Only interrupt active data I/O. The idle command reader can
++			// receive a new command or reject data from the old generation.
++			pthread_mutex_lock(&mtp_context->cancel_mutex);
++			mtp_context->cancel_generation++;
++			if (mtp_context->transferring_file_data) {
++				mtp_context->cancel_req = 2;
++				pthread_kill(ctx->thread, SIGUSR1);
++			}
++			pthread_mutex_unlock(&mtp_context->cancel_mutex);
+ 
+ 			// GadgetFS : the request data must be read here, otherwise the next event read fails.
+@@ -576,27 +573,6 @@
+ 			dstatus.wLength = sizeof(mtp_device_status);
+ 
+-			if( mtp_context->cancel_req != 2 )
+-			{
+-				PRINT_DEBUG("MTP_REQ_GET_DEVICE_STATUS ! : MTP_RESPONSE_OK");
+-
+-				dstatus.wCode = MTP_RESPONSE_OK;
+-				if(!mtp_context->transferring_file_data)
+-					mtp_context->cancel_req = 0;
+-
+-			}
+-			else
+-			{
+-				PRINT_DEBUG("MTP_REQ_GET_DEVICE_STATUS ! : MTP_RESPONSE_DEVICE_BUSY");
+-
+-				if( !pthread_mutex_lock( &mtp_context->cancel_mutex ) )
+-				{
+-					if ( mtp_context->cancel_req == 2 )
+-						mtp_context->cancel_req = 1;
+-
+-					pthread_mutex_unlock( &mtp_context->cancel_mutex );
+-				}
+-
+-				dstatus.wCode = MTP_RESPONSE_DEVICE_BUSY;
+-			}
++			// Only the worker can acknowledge cancellation after unwinding.
++			dstatus.wCode = mtp_context->cancel_req ? MTP_RESPONSE_DEVICE_BUSY : MTP_RESPONSE_OK;
+ 
+ 			if ( write (ctx->usb_device, (void*)&dstatus, sizeof(mtp_device_status) ) < 0 )
+@@ -655,5 +631,5 @@
+ 	ts.tv_nsec = timeout->tv_usec * 1000;
+ 
+-	ret = pselect(fd + 1, read_set, NULL, NULL, timeout->tv_sec ? &ts : NULL, &mask);
++	ret = pselect(fd + 1, read_set, NULL, NULL, (timeout->tv_sec || timeout->tv_usec) ? &ts : NULL, &mask);
+ 
+ 	// Time limit reached : not used anymore.
+@@ -845,5 +821,14 @@
+ 			PRINT_DEBUG("Select without timeout");
+ 
+-		ret = wait_usb_event(ctx->usb_device, &read_set, &timeout);
++		// Synchronous FunctionFS endpoints do not provide a readiness
++		// poll. A single signal may land just before read/write blocks.
++		// Repeat the wake until acknowledged, while still servicing ep0.
++		pthread_mutex_lock(&mtp_context->cancel_mutex);
++		int waking = mtp_context->cancel_req && mtp_context->transferring_file_data;
++		if (waking) pthread_kill(ctx->thread, SIGUSR1);
++		pthread_mutex_unlock(&mtp_context->cancel_mutex);
++		struct timeval retry = { .tv_usec = 1000 };
++		ret = wait_usb_event(ctx->usb_device, &read_set, waking ? &retry : &timeout);
++		if (waking && !ret) continue;
+ 
+ 		if(ctx->wait_connection && ret == 0 )
+--- a/src/mtp.c
++++ b/src/mtp.c
+@@ -498,5 +498,5 @@
+ 
+ 		// Yes - Send zero lenght packet.
+-		write_usb(ctx->usb_ctx,EP_DESCRIPTOR_IN,ctx->wrbuffer,0);
++		if (write_usb(ctx->usb_ctx,EP_DESCRIPTOR_IN,ctx->wrbuffer,0) != 0) return -1;
+ 
+ 		return 1;
+@@ -591,14 +591,11 @@
+ {
+ 	int cancelled;
+-
+-	ctx->transferring_file_data = 1;
++	if (size != ctx->usb_rd_buffer_max_size) return 0;
++	transfer_begin(ctx);
+ 
+ 	while( size == ctx->usb_rd_buffer_max_size && !ctx->cancel_req )
+ 		size = read_usb(ctx->usb_ctx, ctx->rdbuffer2, ctx->usb_rd_buffer_max_size);
+ 
+-	ctx->transferring_file_data = 0;
+-
+-	cancelled = ctx->cancel_req;
+-	ctx->cancel_req = 0;
++	cancelled = transfer_end(ctx);
+ 
+ 	return cancelled ? -1 : 0;
+--- a/src/mtp_operations/mtp_ops_helpers.c
++++ b/src/mtp_operations/mtp_ops_helpers.c
+@@ -79,5 +79,5 @@
+ 	mtp_size blocksize;
+ 	mtp_size ContainerLength;
+-	int file,data_missing;
++	int file,data_missing,endpoint_failed = 0;
+ 	struct stat64 filestat;
+ 	mtp_offset buf_index;
+@@ -136,5 +136,5 @@
+ 	PRINT_DEBUG("send_file_data : Offset 0x%"SIZEHEX" - Maxsize 0x%"SIZEHEX" - Size 0x%"SIZEHEX" - ActualSize 0x%"SIZEHEX, offset,maxsize,entry->size,actualsize);
+ 
+-	ctx->transferring_file_data = 1;
++	transfer_begin(ctx);
+ 
+ 	j = 0;
+@@ -195,47 +195,25 @@
+ 		PRINT_DEBUG("---> 0x%"SIZEHEX" (0x%X)",j,ofs);
+ 
+-		if( !ctx->cancel_req )
+-		{
+-
+-			write_usb(ctx->usb_ctx, EP_DESCRIPTOR_IN, usb_buffer_ptr, ofs);
+-
+-		}
+-
++		if (!ctx->cancel_req && write_usb(ctx->usb_ctx, EP_DESCRIPTOR_IN, usb_buffer_ptr, ofs) != ofs)
++		{
++			endpoint_failed = 1;
++			break;
++		}
+ 		ofs = 0;
+-
+ 	}while( j < actualsize && !ctx->cancel_req );
+ 
+-	ctx->transferring_file_data = 0;
+-
+-	entry_close( ctx->fs_db, entry );
+-
+-	if( !pthread_mutex_lock( &ctx->cancel_mutex ) )
+-	{
+-		if( ctx->cancel_req )
+-		{
+-			PRINT_DEBUG("send_file_data : Cancelled ! Aborted...");
+-
+-			// Force a ZLP
+-			//check_and_send_USB_ZLP(ctx , ctx->max_packet_size );
+-
+-			actualsize = -2;
+-			ctx->cancel_req = 0;
+-		}
+-		else
+-		{
+-			PRINT_DEBUG("send_file_data : Full transfer done !");
+-
+-			check_and_send_USB_ZLP(ctx , sizeof(MTP_PACKET_HEADER) + actualsize );
+-
+-			if( data_missing )
+-			{
+-				PRINT_ERROR("send_file_data : %s : file truncated or read error during the transfer !", entry->name);
+-				actualsize = -1;
+-			}
+-		}
+-
+-		pthread_mutex_unlock( &ctx->cancel_mutex );
+-	}
+-
++	// Keep cancellation live through the terminating packet. Never hold
++	// cancel_mutex across endpoint writes: the control thread needs it.
++	if (!endpoint_failed && !ctx->cancel_req &&
++	    check_and_send_USB_ZLP(ctx, sizeof(MTP_PACKET_HEADER) + actualsize) < 0)
++		endpoint_failed = 1;
++	entry_close(ctx->fs_db, entry);
++	pthread_mutex_lock(&ctx->cancel_mutex);
++	if (transfer_leave_locked(ctx)) {
++		actualsize = -2;
++	} else if (data_missing || endpoint_failed) {
++		actualsize = -1;
++	}
++	pthread_mutex_unlock(&ctx->cancel_mutex);
+ 	return actualsize;
+ }

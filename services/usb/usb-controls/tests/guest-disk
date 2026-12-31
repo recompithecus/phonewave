@@ -1,0 +1,27 @@
+# Test-only policy. The guarded guest supplies the probes; unit tests supply
+# sequences of attributes only. No device paths or writes in this file.
+require_disk_ro() {
+    [ "$2" = 1 ] && return 0
+    echo "FAIL disk phase=$1 expected ro=1 observed ro=$2" >&2
+    return 1
+}
+
+await_disk() {
+    local phase=$1 node size ro attempt=0
+    # Same bound as guest-init's wait_for, for the complete sample together.
+    while :; do
+        sample_disk || return 1
+        if [ "$node:$size:$ro" = 1:4096:1 ]; then
+            # Do not reuse the sampled flag for the independent pre-I/O gate.
+            require_disk_ro "$phase/pre-io" "$(host_ro)" || return 1
+            echo "PASS disk phase=$phase node=$node sectors=$size ro=$ro pre-io=1"
+            return 0
+        fi
+        if [ "$attempt" -ge 100 ]; then
+            echo "FAIL disk phase=$phase/readiness timeout expected node=1 sectors=4096 ro=1 observed node=$node sectors=$size ro=$ro" >&2
+            return 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 0.1 || return 1
+    done
+}
