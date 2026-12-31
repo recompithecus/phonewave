@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 source ../../dispatch.sh
 source ../guest-owner
 source owner-hooks
-clock_now() { now=10; }
+tick=10
+clock_now() { now=$tick; }
 owner_revoked() { :; }
 network_check() { check_record; }
 network_request() { network_dispatch "$1"; }
@@ -31,6 +32,12 @@ read_action() {
 change_action() {
     case $1 in
         enable)
+            if [[ $capability == ssh ]]; then
+                [[ $2 == $((tick+duration)) && $deadline == 0 ]] || exit 3
+                if [[ $fault == late ]]; then tick=$2; fi
+            else
+                [[ $# == 1 ]] || exit 3
+            fi
             enables=$((enables+1))
             backend[$capability]=active
             # The operation completes synchronously after identity changed.
@@ -96,11 +103,24 @@ for capability in ssh forward reverse; do
     enables=0
 done
 
+capability=ssh
+fault=late
+expect 'enable ssh' failed
+[[ $last_reason == expiry && $deadline == 0 && ${backend[ssh]} == off ]]
+echo 'PASS late SSH completion revoked'
+fault=none
+tick=10
 capability=dual
 source dual-records
 fake_generation=8:3
 expect 'enable ssh' 'ok ssh'
+tick=15
 expect 'enable forward' 'ok forward'
+tick=20
+expect 'enable ssh' 'ok ssh'
+expect status 'ok ssh forward'
+[[ ${deadlines[ssh]} == 40 && ${deadlines[forward]} == 45 && $enables == 3 ]]
+echo 'PASS repeat and status preserve independent deadlines'
 expect status 'ok ssh forward'
 blocked=ssh
 fake_generation=8:4

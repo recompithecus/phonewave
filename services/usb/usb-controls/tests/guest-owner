@@ -23,7 +23,7 @@ arm_session() {
         deadline=0
         return
     fi
-    local identity
+    local identity reserved_deadline=${1:-0}
     if ! identity=$(owner_identity) || [ -z "$identity" ] ||
        { [ -n "$expected_host" ] && [ "$identity" != "$expected_host" ]; }; then
         revoke_session disconnect
@@ -33,7 +33,16 @@ arm_session() {
     lease_host=$identity
     cleanup_pending=no
     if [ "$deadline" = 0 ]; then
-        reserve_deadline
+        if [ "$reserved_deadline" = 0 ]; then
+            reserve_deadline
+        else
+            clock_now
+            if [ "$now" -ge "$reserved_deadline" ]; then
+                revoke_session expiry
+                applied=no
+                return
+            fi
+        fi
         deadline=$reserved_deadline
         session=$((session + 1))
     fi
@@ -94,5 +103,5 @@ owner_change() {
         revoke_session failure
         return
     fi
-    arm_session
+    arm_session "$reserved_deadline"
 }

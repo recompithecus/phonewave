@@ -60,7 +60,13 @@ owner_apply() {
     before=$(owner_identity) || return 0
     # Even a partially completed enable requires cleanup on owner termination.
     cleanup_pending=yes
-    change_action enable || return 0
+    if [[ $capability == ssh ]]; then
+        [[ $deadline == 0 ]] || return 0
+        reserve_deadline
+        change_action enable "$reserved_deadline" || return 0
+    else
+        change_action enable || return 0
+    fi
     owner_healthy || return 0
     expected_host=$before
     applied=yes

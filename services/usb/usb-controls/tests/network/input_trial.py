@@ -95,7 +95,7 @@ def exercise(s, controls, address):
     controls('SSH grant')
     # Fixture only. Same port for UDP so a protocol-wide exception fails.
     grant = service('fixture', address, PORT)
-    cmd('nft', '-f', '-', data=grant.enable())
+    cmd('nft', '-f', '-', data=grant.enable('usb0', 12000))
     try:
         check('one-service', seen, True)
         controls('one service')

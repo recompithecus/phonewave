@@ -1,6 +1,10 @@
 """Exercise the real generated NixOS firewall in a NIC-free disposable guest."""
 
 from pathlib import Path
+from lease_readback import snapshot, boot_ns
+from input_policy import service
+import signal
+import time
 from guest import cmd, lease, record, ssh_check, echo
 from input_trial import check, listeners
 from usb_link import net, g
@@ -97,7 +101,9 @@ def prepare(profile):
 def reload(phase):
     before = table('nixos-fw')
     prev = table('nixos-fw', True)
-    held = [table(n, True) for n in ('usb_local', 'usb_ssh')]
+    def held():
+        return [snapshot(table(n, True), phase == 'granted') for n in ('usb_local', 'usb_ssh')]
+    saved = held()
     old = prior.read_bytes()
     count = events.read_text().count('PASS ')
     system('reload', 'nftables.service')
@@ -111,7 +117,8 @@ def reload(phase):
     )
     record(
         phase + ' private tables and handles intact',
-        held == [table(n, True) for n in ('usb_local', 'usb_ssh')],
+        all(old_text == new_text and left <= prior_left for (old_text, prior_left), (new_text, left)
+            in zip(saved, held(), strict=True)),
     )
 
 
@@ -145,6 +152,48 @@ def exercise(s, controls, addr):
         print('ND', dev, row.strip())
         record('ND ' + dev, 'lladdr' in row and 'FAILED' not in row and 'INCOMPLETE' not in row)
     controls('final')
+    expire(s, owner, addr)
     owner.terminate()
     record('owner stopped', owner.wait(6) == 0 and not s.control.exists())
     print('FW-PASS')
+
+
+def expire(s, owner, addr):
+    # Existing synthetic owner and socket. No new traffic tests or timer refresh.
+    fixture = service('fixture', addr, 18083)
+    s.request('enable ssh', 'ok ssh')
+    initial = s.gate.timers()
+    s.request('status', 'ok ssh')
+    s.request('enable ssh', 'ok ssh')
+    owner.send_signal(signal.SIGSTOP)
+    try:
+        status = Path(f'/proc/{owner.pid}/status')
+        def stopped():
+            return 'State:\tT (stopped)' in status.read_text()
+        s.net.until(stopped)
+        cmd('nft', '-f', '-', data=fixture.enable('usb0', 20000))
+        def other():
+            return s.gate.live('usb_local', 'live_grant_fixture')
+        def observed():
+            pair = s.gate.timers()
+            extra = other()
+            print('TIMERS', boot_ns(), pair, extra, flush=True)
+            return pair, extra
+        pair, extra = observed()
+        record('repeat did not refresh either SSH timer', all(
+            a[0] == b[0] and b[1] < a[1] for a,b in zip(initial, pair, strict=True)))
+        record('dual timer budget', all(0 < b[1] <= b[0] <= 12000 for b in pair))
+        time.sleep(max(b[1] for b in pair)/1000 + .25)
+        expired, independent = observed()
+        record('kernel expiry before owner cleanup', stopped() and expired == (None,None)
+               and s.gate.marker.exists() and s.gate.state() == 'isolated')
+        record('independent fixture retained', 0 < independent[1] < extra[1])
+        time.sleep(independent[1]/1000 + .25)
+        pair, extra = observed()
+        record('independent fixture expired', stopped() and pair == (None,None) and extra is None)
+    finally:
+        owner.send_signal(signal.SIGCONT)
+        cmd('nft', '-f', '-', data=fixture.revoke())
+    s.net.until(lambda: s.gate.state() == 'off')
+    s.request('status', 'ok off')
+    record('owner cleaned after kernel expiry', 'reason=expiry' in s.owner_log.read_text())

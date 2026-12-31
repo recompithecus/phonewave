@@ -49,7 +49,7 @@ def slot(owner):
 
 
 def owner_chains(slots):
-    return [f' chain {name} {{ }}' for name in slots]
+    return [lease_set(name) for name in slots] + [f' chain {name} {{ }}' for name in slots]
 
 
 def boundary(interface, owners=()):
@@ -80,17 +80,40 @@ class Grant:
             raise ValueError('duplicate endpoint')
 
     def rules(self):
-        return tuple(sorted(e.rule() for e in self.approved))
+        return tuple(f'iifname @live_{slot(self.owner)} {rule}' for rule in sorted(e.rule() for e in self.approved))
 
     def revoke(self):
-        return f'flush chain inet usb_local {slot(self.owner)}\n'
+        return (f'flush chain inet usb_local {slot(self.owner)}\n'
+                f'flush set inet usb_local live_{slot(self.owner)}\n')
 
-    def enable(self):
+    def enable(self, interface, ms):
         prefix = f'add rule inet usb_local {slot(self.owner)} '
-        return self.revoke() + ''.join(prefix + rule + '\n' for rule in self.rules())
+        install = f'add element inet usb_local live_{slot(self.owner)} {member(interface, ms)}\n'
+        return self.revoke() + install + ''.join(prefix + rule + '\n' for rule in self.rules())
 
     def matches(self, listing, active):
         """Strict numeric `nft -n list chain` readback, not grant authorization."""
         expected = ('table inet usb_local {', f'chain {slot(self.owner)} {{',
                     *(self.rules() if active else ()), '}', '}')
         return tuple(line.strip() for line in listing.splitlines() if line.strip()) == expected
+
+
+def remaining_ms(deadline, now_ns):
+    """Use an absolute whole-second boot deadline; never encode zero (permanent)."""
+    if type(deadline) is not int or type(now_ns) is not int or now_ns < 0:
+        raise ValueError('invalid clock')
+    left = (deadline * 1_000_000_000 - now_ns) // 1_000_000
+    if not 1 <= left <= 2**31 - 1:
+        raise ValueError('expired or unrepresentable lease')
+    return left
+
+
+def lease_set(name):
+    return f' set live_{name} {{ type ifname; flags timeout; }}'
+
+
+def member(interface, ms):
+    selector(interface)
+    if type(ms) is not int or not 1 <= ms <= 2**31 - 1:
+        raise ValueError('invalid timeout')
+    return f'{{ "{interface}" timeout {ms}ms }}'

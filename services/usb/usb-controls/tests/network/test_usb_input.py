@@ -4,7 +4,8 @@ from pathlib import Path
 from unittest import TestCase, main
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from usb_input import boundary, Endpoint, Grant
+from usb_input import boundary, Endpoint, Grant, remaining_ms
+from lease_readback import membership, snapshot
 from input_policy import USB, service, role, LINK
 
 
@@ -18,6 +19,8 @@ class Input(TestCase):
         for line in commands.splitlines():
             verb, kind, family, table, slot, *rule = line.split()
             self.assertEqual((family, table), ('inet', 'usb_local'))
+            if kind in ('element', 'set'):
+                continue
             if (verb, kind) == ('flush', 'chain'):
                 self.slots[slot].clear()
             else:
@@ -47,12 +50,12 @@ table inet usb_local {
         self.assertNotIn('grant_',role(*LINK))
 
     def test_lifecycle_and_separate_owners(self):
-        self.apply(self.b.enable())
-        self.apply(self.a.enable())
-        self.apply(self.a.enable())
+        self.apply(self.b.enable('usb0', 9000))
+        self.apply(self.a.enable('usb0', 9000))
+        self.apply(self.a.enable('usb0', 9000))
         self.assertEqual(self.slots['grant_ssh'], [
-            'ip saddr 172.16.42.14 ip daddr 172.16.42.1 tcp dport 22 accept',
-            'ip6 saddr fd42::2 ip6 daddr fd42::1 tcp dport 22 accept'])
+            'iifname @live_grant_ssh ip saddr 172.16.42.14 ip daddr 172.16.42.1 tcp dport 22 accept',
+            'iifname @live_grant_ssh ip6 saddr fd42::2 ip6 daddr fd42::1 tcp dport 22 accept'])
         self.apply(self.a.revoke())
         self.apply(self.a.revoke())
         self.assertEqual(self.slots['grant_ssh'], [])
@@ -87,6 +90,31 @@ table inet usb_local {
             text = (here/name).read_text()
             self.assertNotIn('tcp dport 22 return', text)
             self.assertNotIn('iifname "usb0" tcp dport 22 accept', text)
+
+
+    def test_remaining_time(self):
+        self.assertEqual(remaining_ms(22, 10_123_999_999), 11876)
+        for now in (21_999_000_001,22_000_000_000,23_000_000_000,False,-1):
+            with self.assertRaises(ValueError): remaining_ms(22, now)
+        for ttl in (0, -1, True, '1s', 999999999999):
+            with self.assertRaises(ValueError): self.a.enable('usb0', ttl)
+        self.assertIn('live_grant_ssh { "usb0" timeout 11876ms }',self.a.enable('usb0',11876))
+        self.assertNotIn('fixture', self.a.revoke())
+
+    def test_malformed_timer_evidence(self):
+        listing = 'table inet usb_local {\nset live_grant_ssh {\ntype ifname\nflags timeout\nelements = { "usb0" timeout 1m39s expires 9s3ms }\n}\n}'
+        def parse(text):
+            return membership(text,'usb_local','live_grant_ssh')
+        self.assertEqual(parse(listing),(99000,9003))
+        for src, dst in [('usb0','usb1'), ('usb_local','usb_ssh'), ('expires',''), ('1m39s','0s'),
+                         ('9s3ms','1m40s'),('9s3ms','0s'),('9s3ms','xxx'),('9s3ms','9s3ms, "other"'),
+                         ('flags timeout','flags dynamic'),('type ifname','type mark'),('9s3ms','9s3ms\naccept')]:
+            with self.assertRaises(ValueError): parse(listing.replace(src,dst))
+        original = listing+' # handle 2'
+        self.assertEqual(snapshot(original, True)[0],snapshot(original.replace('9s3ms','8s'), True)[0])
+        self.assertNotEqual(snapshot(original, True)[0],snapshot(original.replace('handle 2','handle 3'), True)[0])
+        with self.assertRaises(ValueError): snapshot(listing, False)
+        with self.assertRaises(ValueError): snapshot(listing+"\n"+listing, True)
 
 
 if __name__ == '__main__':

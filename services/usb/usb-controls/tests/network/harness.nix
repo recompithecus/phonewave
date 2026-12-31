@@ -26,7 +26,7 @@ let
   files = [
     ./guest.py usbInput ./input_policy.py ./input_trial.py ./network.py ./reverse.py ./reverse-action
     ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
-    ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
+    ./ssh-action ./lease_readback.py ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py ./owner-hooks ./dual-records
     ../../dispatch.sh ../guest-owner ../guest-network ../guest-reverse ../guest-service.py ../../local_service.py
   ] ++ (if rndis then [ ./rndis/usb_link.py ./rndis/dummy_gadget.py ./rndis/trial.py ] else [ ./veth/usb_link.py ])
