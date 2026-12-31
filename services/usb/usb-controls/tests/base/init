@@ -87,13 +87,14 @@ base_ids() {
         configs/c.1/rndis.usb0 configs/c.1/acm.GS0 os_desc/c.1
 }
 original=$(base_ids)
+base_optional() { [ "$1" = "$optional_fn" ]; }
 base_ok() {
     local current path
     current=$(base_ids) && [ "$current" = "$original" ] || return 1
     [ os_desc/c.1 -ef configs/c.1 ] || return 1
     for path in functions/* configs/c.1/*; do
         [ -L "$path" ] || [ "${path%/*}" = functions ] || continue
-        case ${path##*/} in rndis.usb0|acm.GS0|"$optional_fn") ;; *) return 1 ;; esac
+        case ${path##*/} in rndis.usb0|acm.GS0) ;; *) base_optional "${path##*/}" || return 1 ;; esac
         [ "configs/c.1/${path##*/}" -ef "functions/${path##*/}" ] || return 1
     done
 }

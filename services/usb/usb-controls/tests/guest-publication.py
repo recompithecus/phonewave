@@ -122,8 +122,9 @@ def exercise(host):
     print('PASS publication: fresh retry exact; only failed partial retained')
 
 
-usb = GuestUSB()
-try:
-    exercise(Host(usb))
-finally:
-    os.close(usb.fd)
+if __name__ == '__main__':
+    usb = GuestUSB()
+    try:
+        exercise(Host(usb))
+    finally:
+        os.close(usb.fd)

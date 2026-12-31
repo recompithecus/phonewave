@@ -12,7 +12,9 @@ owner_status() {
 
 owner_known() { allowed "$1"; }
 
-owner_plan() {
+owner_plan() { guest_plan "$@"; }
+
+guest_plan() {
     local verb=$1 name=$2 fn
     fn=$(function_name "$name")
     # PTP is an exclusive synthetic album. Reject conflicts before reconfiguration.
