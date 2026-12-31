@@ -19,24 +19,19 @@ retire_export() {
 
 owner_stopped() { [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -z "$responder" ]; }
 
+pending_target=
 owner_stop() {
-    local name fn
+    local name rc=0
+    pending_target=
     set --
     for name in mtp ptp midi disk keyboard trackpad gamepad; do
-        owner_known "$name" || continue
-        fn=$(function_name "$name")
-        if [ -L "configs/c.1/$fn" ]; then set -- "$@" "$name"; fi
+        allowed "$name" || continue
+        absent "$name" || set -- "$@" "$name"
     done
-    # A dead FFS child may have already detached its host. Reap it once;
-    # a nonzero wait status is distinct from a failure to remove resources.
-    if [ "$responder_kind" = ptp ] && ! responder_alive; then
-        stop_responder || [ -z "$responder" ] || exit 1
-        if [ "$responder_status" != 0 ]; then reason=responder; fi
-    fi
-    if [ "$#" -gt 0 ]; then
-        change disable "$@" || { stop_responder || :; echo 'revocation failed' >&2; exit 1; }
-    fi
-    owner_stopped || exit 1
+    if [ "$responder_kind" = ptp ] && ! responder_alive; then reason=responder; fi
+    # Retry a failed base bind even when the last function is already gone.
+    if [ "$#" -gt 0 ] || ! owner_stopped; then change disable "$@" || rc=$?; fi
+    if [ "$rc" = 2 ] || ! owner_stopped; then cleanup_pending=failed; return; fi
     retire_export
     if [ -d /album ]; then retire_album; fi
 }

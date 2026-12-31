@@ -10,7 +10,7 @@ owner_status() {
     echo "ok ${names:-off}"
 }
 
-owner_known() { function_name "$1" >/dev/null; }
+owner_known() { allowed "$1"; }
 
 owner_plan() {
     local verb=$1 name=$2 fn
@@ -27,13 +27,44 @@ owner_plan() {
     fi
 }
 
+retire_removed() {
+    if [ "$1" = mtp ]; then retire_export; fi
+    if [ "$1" = ptp ] && [ -d /album ]; then retire_album; fi
+}
+
 owner_apply() {
-    local verb=$1 name=$2
+    local verb=$1 name=$2 rc=0
     if [ "$verb $name" = 'enable mtp' ]; then new_export; fi
     if [ "$verb $name" = 'enable ptp' ]; then new_album; fi
-    if ! change "$verb" "$name"; then applied=no; return; fi
-    if [ "$verb $name" = 'disable mtp' ]; then retire_export; fi
-    if [ "$verb $name" = 'disable ptp' ]; then retire_album; fi
+    change "$verb" "$name" || rc=$?
+    if [ "$rc" = 2 ]; then
+        pending_target=$name
+        cleanup_pending=failed
+        applied=pending
+        return
+    fi
+    if [ "$verb" = disable ] || [ "$rc" = 1 ]; then retire_removed "$name"; fi
+    if [ "$rc" = 1 ]; then
+        applied=restored
+        if ! owner_bound; then last_reason=failure; fi
+    fi
+}
+
+# One attempt per supervision tick. A pending request cannot extend an
+# existing lease. Loss or expiry must revoke the entire session instead.
+controller_tick() {
+    local expected_host='' applied=no rc=0
+    if [ -n "$pending_target" ]; then
+        clock_now
+        if [ "$deadline" != 0 ] && [ "$now" -ge "$deadline" ]; then revoke_session expiry; return; fi
+        change disable "$pending_target" || rc=$?
+        if [ "$rc" = 2 ]; then return; fi
+        retire_removed "$pending_target"
+        pending_target=
+        cleanup_pending=no
+        arm_session
+    fi
+    check_session
 }
 
 service_request() {
@@ -42,10 +73,16 @@ service_request() {
 }
 
 cleanup_service() {
-    owner_listener_lost
+    local remaining=3
+    while [ "$remaining" -gt 0 ]; do
+        owner_listener_lost
+        owner_ready && break
+        remaining=$((remaining - 1))
+    done
     rm -f /run/usb-test/control
     rmdir /run/usb-test
     exec 3>&- 4>&-
+    owner_ready || return 1
 }
 
 supervise_service() {
@@ -65,8 +102,8 @@ supervise_service() {
     client=$!
     while [ -e "/proc/$listener/exe" ]; do
         if IFS= read -r -t 1 command <&3; then
-            check_session
-            if [ -n "$responder_kind" ] && [ "${command#* }" != "$responder_kind" ] && [ "$command" != status ]; then
+            controller_tick
+            if owner_ready && [ -n "$responder_kind" ] && [ "${command#* }" != "$responder_kind" ] && [ "$command" != status ]; then
                 prior="$session:$deadline:$lease_host:$responder"
                 service_request "$command"
                 [ "$prior" = "$session:$deadline:$lease_host:$responder" ] || exit 1
@@ -77,7 +114,7 @@ supervise_service() {
                 service_request "$command"
             fi
         else
-            check_session
+            controller_tick
         fi
         if [ ! -e "/proc/$client/exe" ]; then kill -TERM "$listener" 2>/dev/null || :; fi
     done

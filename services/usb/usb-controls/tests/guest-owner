@@ -81,6 +81,10 @@ owner_revoke() {
 owner_change() {
     local expected_host=''
     owner_apply "$1" "$2"
+    # A verified rollback may have changed the host number. Keep the
+    # original deadline, but still report the request as failed.
+    if [ "$applied" = restored ]; then arm_session; return; fi
+    if [ "$applied" = pending ]; then return; fi
     if [ "$applied" != yes ]; then
         revoke_session failure
         return

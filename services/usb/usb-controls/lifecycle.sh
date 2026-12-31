@@ -15,7 +15,7 @@ begin_responder() {
 end_responder() {
     local failed=0
     stop_responder || failed=1
-    unmount_ffs || failed=1
+    [ -z "$responder" ] && unmount_ffs || return 2
     responder_kind=
     return "$failed"
 }
@@ -61,57 +61,58 @@ stop_responder() {
     [ "$responder_status" = 0 ] && [ "$forced" = 0 ]
 }
 
-# Keep unwinding after a failed child. Never erase the export.
-disable_one() {
-    local failed=0
-    if uses_responder "$1"; then
-        end_responder || failed=1
-    fi
-    remove "$1" || failed=1
-    return "$failed"
+# 0 success, 1 rejected or failed with verified restoration, 2 unresolved.
+# A reaped child's exit status is not evidence of a remaining mount or link.
+restore() {
+    local item rc result=$1 unresolved=0
+    shift
+    for item do
+        if uses_responder "$item" && [ "$responder_kind" = "$item" ]; then
+            rc=0
+            end_responder || rc=$?
+            if [ "$rc" = 2 ]; then unresolved=1; continue; fi
+            if [ "$rc" = 1 ]; then result=1; fi
+        fi
+        remove "$item" || unresolved=1
+    done
+    [ "$unresolved" = 0 ] && base_ok || return 2
+    for item do absent "$item" || return 2; done
+    if connect && responder_alive; then return "$result"; fi
+    # A failed bind (including host verification) may have written UDC.
+    disconnect || echo 'could not verify unbind' >&2
+    return 2
 }
 
 change() {
-    local action capability added='' failed=0
-    action=$1
+    local action=$1 capability added='' failed=0
     shift
     case $action in enable|disable) ;; *) return 1 ;; esac
-    if [ "$action" = disable ] && ! responder_alive; then
-        echo 'responder exited while bound' >&2
-        failed=1
+    for capability do allowed "$capability" || return 1; done
+    disconnect || return 2
+    if [ "$action" = disable ]; then
+        if ! responder_alive; then failed=1; fi
+        restore "$failed" "$@"
+        return $?
     fi
-    disconnect || return 1
     for capability do
-        if [ "$action" = disable ]; then
-            disable_one "$capability" || failed=1
-        else
-            prepare "$capability" || { failed=1; break; }
-            added="$capability $added"
-            if uses_responder "$capability"; then
-                begin_responder "$capability" || { failed=1; break; }
-            fi
+        # Record ownership before prepare: it can leave a partial function.
+        # Never unwind a pre-existing fixture on failed revalidation.
+        if absent "$capability"; then added="$capability $added"; fi
+        prepare "$capability" && present "$capability" || { failed=1; break; }
+        if uses_responder "$capability"; then
+            begin_responder "$capability" || { failed=1; break; }
         fi
     done
-    if [ "$action" = disable ]; then
-        connect || failed=1
-        return "$failed"
-    fi
-    if [ "$failed" = 0 ] && connect && responder_alive; then return 0; fi
-    # A failed connect may already have bound the gadget. Unbind before
-    # removing only the newly prepared functions, then restore the others.
-    disconnect || return 1
-    for capability in $added; do
-        disable_one "$capability" || echo "rollback observed a nonzero status: $capability" >&2
-    done
-    connect || echo 'restore failed' >&2
-    return 1
+    if [ "$failed" = 0 ] && base_ok && connect && responder_alive; then return 0; fi
+    disconnect || return 2
+    restore 1 $added
 }
 
 # A session owner provides a bounded operation, never a user command. Run
 # it separately so failure (including `exit` in a probe) cannot skip teardown.
 with_transfer() {
     local failed=0
-    change enable mtp || return 1
+    change enable mtp || return $?
     (set -e; transfer_operation "$@") &
     local operation=$!
     while [ -e "/proc/$operation/exe" ]; do
@@ -124,6 +125,6 @@ with_transfer() {
         sleep 0.1
     done
     wait "$operation" || failed=1
-    change disable mtp || failed=1
+    change disable mtp || failed=$?
     return "$failed"
 }

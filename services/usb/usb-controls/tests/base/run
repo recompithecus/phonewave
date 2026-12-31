@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-extra_commands=(mkdir chown mkfifo sleep rm rmdir ln)
+extra_commands=(stat readlink mkdir chown mkfifo sleep rm rmdir ln)
 source ../ramdisk.sh
 python3 ../ramdisk-modules.py "$modules" "$root" configfs libcomposite dummy_hcd \
     usb_f_rndis usb_f_acm usb_f_midi rndis_host cdc-acm snd-usb-audio
@@ -13,3 +13,5 @@ boot_guest 'usb_dummy_test retained_base'
 [[ $(grep -c '^ROW ' "$work/log") == 6 ]]
 grep -q '^INJECT-prepared-before-bind' "$work/log"
 grep -q '^FINAL ok off listener=137 deadline=0 cleanup=no host=none' "$work/log"
+grep -q '^INJECT-listener-removal' "$work/log"
+grep -q '^PASS-safe-recovery' "$work/log"

@@ -73,8 +73,38 @@ echo 250 > configs/c.1/MaxPower
 . /guest-service
 fault=no
 owner_bound() { [ -L configs/c.1/midi.trial ]; }
-owner_known() { [ "$1" = midi ]; }
-owner_stopped() { [ "$(cat UDC)" = dummy_udc.0 ] && [ ! -e functions/midi.trial ]; }
+allowed() { [ "$1" = midi ]; }
+base_ids() {
+    stat -c %i configs/c.1 functions functions/rndis.usb0 functions/acm.GS0 \
+        configs/c.1/rndis.usb0 configs/c.1/acm.GS0 os_desc/c.1
+}
+original=$(base_ids)
+base_ok() {
+    local current path
+    current=$(base_ids) && [ "$current" = "$original" ] || return 1
+    [ os_desc/c.1 -ef configs/c.1 ] || return 1
+    for path in functions/* configs/c.1/*; do
+        [ -L "$path" ] || [ "${path%/*}" = functions ] || continue
+        case ${path##*/} in rndis.usb0|acm.GS0|midi.trial) ;; *) return 1 ;; esac
+        [ "configs/c.1/${path##*/}" -ef "functions/${path##*/}" ] || return 1
+    done
+}
+remove() {
+    case $fault in
+        loss) echo INJECT-listener-removal; fault=done; return 1 ;;
+        persistent) echo INJECT-persistent-removal; return 1 ;;
+    esac
+    remove_function "$1"
+}
+owner_stopped() { base_ok && absent midi && [ "$(cat UDC)" = dummy_udc.0 ] && [ -e "$host/devnum" ]; }
+base_drivers() {
+    local i=0 driver path
+    for driver in rndis_host rndis_host cdc_acm cdc_acm; do
+        path=$(readlink "$host:1.$i/driver") || return 1
+        [ "${path##*/}" = "$driver" ] || return 1
+        i=$((i+1))
+    done
+}
 connect() {
     if [ "$fault" = arm ] && owner_bound; then
         [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ -d functions/midi.trial ] || exit 1
@@ -83,7 +113,8 @@ connect() {
         fault=done
         return 1
     fi
-    bind_dummy
+    bind_dummy && wait_for base_drivers || return 1
+    if [ "$fault" = post ]; then fault=no; echo INJECT-post-bind; return 1; fi
 }
 service_request() {
     owner_dispatch "$1"
@@ -94,6 +125,7 @@ service_request() {
         [ "$deadline" = 0 ] && [ -z "$lease_host" ] && [ "$cleanup_pending" = no ] || exit 1
     fi
     if [ "$1" = 'disable midi' ]; then fault=arm; fi
+    if [ "$session" = 2 ]; then fault=loss; fi
     echo "$reply" >&4
 }
 probe() { python3 -BS /check.py "$1"; }
@@ -125,6 +157,7 @@ service_client() {
     probe regrant
     kill -KILL "$listener"
 }
+base_ok
 connect
 supervise_service retained
 [ "$listener_status:$fault:$session:$deadline:$cleanup_pending:$last_reason" = '137:done:2:0:no:listener' ]
@@ -133,6 +166,29 @@ owner_dispatch status
 [ "$reply" = 'ok off' ]
 echo "FINAL $reply listener=$listener_status deadline=$deadline cleanup=$cleanup_pending host=${lease_host:-none}"
 probe loss
+# PID 1 selects faults after the socket has gone. No request can select one.
+duration=32
+before=$(cat "$host/devnum")
+if change disable midi rndis; then exit 1; fi
+[ "$before" = "$(cat "$host/devnum")" ]
+fault=post
+owner_dispatch 'enable midi'
+[ "$reply:$cleanup_pending" = failed:no ] && owner_stopped || exit 1
+owner_dispatch 'enable midi'
+[ "$reply" = 'ok midi' ]
+fault=persistent
+owner_dispatch 'disable midi'
+[ "$reply:$cleanup_pending" = failed:failed ]
+for packet in status 'enable midi' 'disable midi'; do
+    controller_tick
+    owner_dispatch "$packet"
+    [ "$reply:$cleanup_pending" = failed:failed ] && [ -z "$(cat UDC)" ] && [ ! -e "$host" ] || exit 1
+done
+fault=no
+controller_tick
+owner_dispatch status
+[ "$reply:$cleanup_pending:$deadline" = 'ok off:no:0' ] && owner_stopped || exit 1
+echo PASS-safe-recovery
 dmesg |grep -Ei 'usb|rndis|acm|snd|midi|warn|oops|call trace|fault'
 trap - EXIT
 echo TRIAL-DONE

@@ -7,6 +7,17 @@ root=$2
 case $4 in disk|hid|transfer) ;; *) exit 1 ;; esac
 adapter=$base/adapters/$4
 . "$base/lifecycle.sh"
+case $3:$4 in
+    disk:disk) fn=mass_storage.disk ;;
+    keyboard:hid|trackpad:hid|gamepad:hid) fn=hid.$3 ;;
+    mtp:transfer) fn=ffs.mtp ;;
+    *) exit 1 ;;
+esac
+target=$3
+allowed() { [ "$1" = "$target" ]; }
+base_ok() { :; } # no bindable base; adapters validate under the CLI lock
+absent() { [ ! -e "$root/functions/$fn" ] && [ ! -L "$root/configs/c.1/$fn" ]; }
+present() { [ -d "$root/functions/$fn" ] && [ -L "$root/configs/c.1/$fn" ]; }
 prepare() { "$adapter" prepare "$root" "$1"; }
 remove() { "$adapter" remove "$root" "$1"; }
 disconnect() { :; }

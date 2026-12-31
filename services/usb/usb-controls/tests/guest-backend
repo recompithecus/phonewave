@@ -19,7 +19,10 @@ bind_dummy() {
 }
 
 disconnect() {
-    if [ -n "$(cat UDC)" ]; then printf '\n' > UDC || return 1; fi
+    local current
+    current=$(cat UDC) || return 1
+    if [ -n "$current" ]; then printf '\n' > UDC || return 1; fi
+    current=$(cat UDC) && [ -z "$current" ] || return 1
     wait_for test ! -e /sys/bus/usb/devices/1-1 || return 1
     wait_for test ! -e /sys/block/sda || return 1
     wait_for test ! -e /dev/sda || return 1
@@ -53,21 +56,30 @@ write_function() {
     esac
 }
 
+allowed() { function_name "$1" >/dev/null; }
+base_ok() { [ -d functions ] && [ -d configs/c.1 ]; }
+absent() {
+    local fn
+    fn=$(function_name "$1") || return 1
+    [ ! -L "configs/c.1/$fn" ] && [ ! -e "functions/$fn" ] && [ "$responder_kind" != "$1" ]
+}
+present() {
+    local fn
+    fn=$(function_name "$1") || return 1
+    [ -L "configs/c.1/$fn" ] && [ "configs/c.1/$fn" -ef "functions/$fn" ]
+}
 prepare() {
     local fn
     fn=$(function_name "$1") || return 1
-    mkdir "functions/$fn" || return 1
-    if write_function "$1" "$fn" && ln -s "$PWD/functions/$fn" configs/c.1/; then
-        return 0
-    fi
-    rmdir "functions/$fn"
-    return 1
+    mkdir "functions/$fn" && write_function "$1" "$fn" && ln -s "$PWD/functions/$fn" configs/c.1/
 }
 
-remove() {
+remove() { remove_function "$1"; }
+remove_function() {
     local fn
     fn=$(function_name "$1") || return 1
-    rm "configs/c.1/$fn" && rmdir "functions/$fn"
+    if [ -L "configs/c.1/$fn" ]; then rm "configs/c.1/$fn" || return 1; fi
+    if [ -d "functions/$fn" ]; then rmdir "functions/$fn" || return 1; fi
 }
 
 ffs_dir=0
