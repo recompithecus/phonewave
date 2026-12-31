@@ -5,6 +5,10 @@ connect() {
     set -- configs/c.1/*
     for link do [ ! -L "$link" ] || break; done
     [ -L "$link" ] || return 0
+    if [ -L configs/c.1/mass_storage.disk ]; then
+        require_disk_ro pre-bind "$(cat functions/mass_storage.disk/lun.0/ro 2>/dev/null || echo absent)" || return 1
+        echo 'PASS disk phase=pre-bind lun.0/ro=1'
+    fi
     echo dummy_udc.0 > UDC || return 1
     wait_for test -e /sys/bus/usb/devices/1-1/idProduct || return 1
     [ "$(cat /sys/bus/usb/devices/1-1/idProduct)" = 0104 ] || return 1
