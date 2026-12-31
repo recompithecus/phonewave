@@ -51,7 +51,7 @@ cleanup_service() {
 supervise_service() {
     local command duration=32 prior
     if [ "$1" = expiry ]; then duration=7; fi
-    if [ "$1" = midi-expiry ]; then duration=7; fi
+    case $1 in midi-expiry|ptp-expiry) duration=7 ;; esac
     mkdir -m 700 /run/usb-test
     chown 65534:65534 /run/usb-test
     mkfifo -m 600 /run/requests /run/replies
@@ -64,12 +64,13 @@ supervise_service() {
     while [ -e "/proc/$listener/exe" ]; do
         if IFS= read -r -t 1 command <&3; then
             check_session
-            if [ "$responder_kind" = mtp ] && [ "${command#* }" = midi ]; then
+            if [ -n "$responder_kind" ] && [ "${command#* }" != "$responder_kind" ] && [ "$command" != status ]; then
                 prior="$session:$deadline:$lease_host:$responder"
                 service_request "$command"
                 [ "$prior" = "$session:$deadline:$lease_host:$responder" ] || exit 1
-                [ -e "/proc/$responder/exe" ] && midi_absent || exit 1
-                echo "PASS $command refused during MTP: unchanged session:deadline:host:pid=$prior"
+                [ -e "/proc/$responder/exe" ] && [ "$(cat "$host/devnum")" = "$lease_host" ] || exit 1
+                if [ "${command#* }" = midi ]; then midi_absent; fi
+                echo "PASS $command refused during $responder_kind: unchanged session:deadline:host:pid=$prior"
             else
                 service_request "$command"
             fi
@@ -88,6 +89,7 @@ request() { python3 -BS /guest-service.py "$@"; }
 
 service_client() {
     wait_for test -S /run/usb-test/control
+    case $1 in ptp-*) ptp_client "$1"; return ;; esac
     case $1 in midi-*) midi_client "$1"; return ;; esac
     case $1 in expiry|disconnect) lease_client "$1"; return ;; esac
     request owner status 'ok off'

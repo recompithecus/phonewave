@@ -20,7 +20,7 @@ timeout 30 python3 service-fixture.py
 root=$work/root
 mkdir -p "$root"/{bin,proc,sys,dev,run,etc,tmp}
 cp "$busybox/bin/busybox" "$root/bin/"
-for cmd in sh env mount grep cat insmod sleep basename readlink dd cmp chmod mkdir ln rm rmdir dmesg tail poweroff umount sed timeout mv chown mkfifo; do
+for cmd in sh env touch mount grep cat insmod sleep basename readlink dd cmp chmod mkdir ln rm rmdir dmesg tail poweroff umount sed timeout mv chown mkfifo; do
     ln -s busybox "$root/bin/$cmd"
 done
 # No daemons or USB clients run on the build host. Ask the loader only
@@ -56,6 +56,7 @@ source=$(nix eval --raw "${args[@]}" --apply 'xs: (builtins.elemAt xs 10).src.ou
 install -m644 "$source/tests/mtp_host.py" guest-publication.py "$root/"
 install -m644 ../mtp_config.py guest-launch.py guest-inspect.py "$root/"
 source ./guest-camera-files
+install -m644 guest-ptp ptp-wire.py ptp-import.py "$root/"
 install -m644 guest-album ptp_camera.py "$root/"
 mkdir -p "$root/camera"/{ffs,album}
 install -m644 ../local_service.py guest-lease guest-service guest-service.py guest-midi guest-midi.py "$root/"

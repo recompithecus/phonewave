@@ -104,6 +104,7 @@ mtp_roundtrip 0
 . /guest-lease
 . /guest-service
 . /guest-midi
+. /guest-ptp
 service_check TERM 0
 service_check KILL 137
 lease_check expiry
@@ -111,6 +112,11 @@ lease_check disconnect
 midi_check listener 137 1
 midi_check expiry 0 2
 midi_check disconnect 0 2
+ptp_check writable failure 0 78 0
+ptp_check crash responder 0 137 1
+ptp_check listener listener 137 0 1
+ptp_check expiry expiry 0 0 1
+ptp_check cut disconnect 0 0 2
 rmdir configs/c.1
 cd ..
 rmdir test

@@ -111,6 +111,7 @@ start_responder() {
     fi
     responder=$!
     observed_pid=$responder
+    if [ "$fault" = crash ]; then echo "$responder" > /camera-pid; fi
 }
 endpoints_ready() {
     [ "$(cat "functions/ffs.$responder_kind/ready")" = 1 ] && [ -e /ffs/ep0 ] &&

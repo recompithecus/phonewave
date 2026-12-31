@@ -58,6 +58,7 @@ revoke_session() {
     deadline=0
     clock_now
     last_reason=$reason
+    if [ "$fault" = cut ] && [ "$reason" = disconnect ]; then album_fixture=/fresh.JPG; fi
     if [ "$reason" = expiry ]; then duration=32; fi
     echo "REVOKED session=$session host=$old reason=$reason at=$now"
 }
@@ -89,6 +90,9 @@ lease_client() {
         [ "$(cat /sys/bus/usb/devices/1-1:1.1/interface)" = MTP ]
         storage
         original=$(cat "$host/devnum")
+        request owner 'enable ptp' failed
+        request owner 'disable ptp' failed
+        [ ! -e /album ]
         request owner 'enable midi' failed
         request owner 'disable midi' failed
         request owner status 'ok disk,mtp'

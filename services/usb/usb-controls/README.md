@@ -70,3 +70,15 @@ socket does not. The guest checks MIDI 1.0 descriptors on the dummy host
 without sending MIDI data. It tests removal alongside disk and HID, and
 revokes access on a test deadline, virtual disconnect or listener death.
 The owner rejects both MIDI requests during an MTP grant.
+
+## Guest-only camera trial
+
+The guest owner grants `enable ptp` only when the controller is free. It
+selects one synthetic JPEG, mounts the album read-only and runs the camera
+without privileges. `disable ptp` ends the grant. The installed fixture
+still rejects PTP. No client can supply an album path.
+
+The harness uses Pillow on the build host to generate the JPEGs and the
+pinned libgphoto2 inside the guest to import them. Neither library ships
+in the fixture. The responder implements only the read operations needed
+for this synthetic album, not a general camera service.
