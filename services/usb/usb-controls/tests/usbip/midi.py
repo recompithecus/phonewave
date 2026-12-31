@@ -45,3 +45,29 @@ def verify(dev, controller):
     assert host['number'] != gadget['number'] and host['node'] != gadget['node']
     return dict(functions='midi', number=int((dev / 'devnum').read_text()),
                 interfaces=classes, driver='snd-usb-audio', host=host, gadget=gadget)
+
+
+def clients(stage):
+    text = Path('/proc/asound/seq/clients').read_text()
+    print('SEQ', stage, text, 'ENDSEQ', sep='\n')
+    assert 'Connecting To:' not in text and 'Connected From:' not in text
+    # Compare live clients, not the peak count retained after detach.
+    result = {int(n): block.rstrip() for n, block in re.findall(
+        r'^Client\s+(\d+)\s*:\s*(.*?)(?=^Client\s+\d+|\Z)', text, re.M | re.S)}
+    assert result and len(result) == int(re.search(r'cur\s+clients\s*:\s*(\d+)', text)[1])
+    return result
+
+
+def added(before, after, raw):
+    assert before.items() <= after.items()
+    [number] = after.keys() - before.keys()
+    block = after[number]
+    # Tie the lifecycle delta to the name of the raw port whose card
+    # ancestry and device number were checked in inspect_port().
+    card, device = re.fullmatch(r'midiC(\d+)D(\d+)', raw['node']).groups()
+    name = Path(f'/proc/asound/card{card}/midi{device}').read_text().splitlines()[0]
+    assert block.startswith(f'"{name}" [Kernel')
+    assert len(re.findall(r'^  Port ', block, re.M)) == 1
+    assert re.search(r'Port\s+0 : .*\(RWeX\) \[In/Out\]', block)
+    print('IDENTITY', raw, number, repr(block))
+    return number

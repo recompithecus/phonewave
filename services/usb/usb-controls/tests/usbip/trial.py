@@ -107,6 +107,7 @@ def add(kind):
 
 
 baseline = inventory()
+initial_seq = midi.clients('baseline')
 print('BASE', baseline)
 
 
@@ -127,6 +128,8 @@ def exercise(parts):
     midi_only = list(parts) == ['midi']
     if midi_only:
         original = midi.inspect_port(v)
+        gadget_seq = midi.clients('gadget')
+        gadget_id = midi.added(initial_seq, gadget_seq, original)
     gadget = inventory()
     print('GADGET', gadget)
     assert len(nodes()) == len(parts)
@@ -159,6 +162,10 @@ def exercise(parts):
     dev = product.parent
     assert dev.resolve().is_relative_to(h)
     row = midi.verify(dev, v) if midi_only else verify(dev, parts)
+    if midi_only:
+        host_id = midi.added(gadget_seq, midi.clients('attached'), row['host'])
+        assert host_id != gadget_id
+        row.update(host_id=host_id, gadget_id=gadget_id)
     print('ATTACHED', inventory())
     (h / 'detach').write_text('0')
     assert wait(
@@ -172,6 +179,7 @@ def exercise(parts):
     ), inventory()
     if midi_only:
         assert not midi.ready(h) and midi.inspect_port(v) == original == row['gadget']
+        assert midi.clients('detached') == gadget_seq
     print('DETACHED', inventory())
     if fd is not None:
         os.close(fd)
@@ -179,6 +187,8 @@ def exercise(parts):
     assert wait(lambda: inventory() == baseline and not nodes()), inventory()
     assert wait(lambda: (h / 'status').read_text() == initial_ports)
     assert not (g / 'UDC').read_text().strip()
+    if midi_only:
+        assert midi.clients('unbound') == initial_seq
     print('EMPTY', inventory())
     return row
 

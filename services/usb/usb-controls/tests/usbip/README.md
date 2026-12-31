@@ -29,6 +29,12 @@ and one out. The `MIDI` result requires `snd-usb-audio` on AudioControl and
 MIDIStreaming. The guest checks both raw MIDI device numbers and ALSA parents
 using stat and sysfs. It checks the port counts, byte counts and owner in
 procfs. Detach must leave the original gadget port. Unbind must restore the
-baseline. No MIDI device is opened, no events are sent and this does not test
-the ALSA sequencer. The separate dummy UDC test still requires an unbound
-host MIDI driver.
+baseline. The separate dummy UDC test still requires an unbound host MIDI driver.
+
+The guest also checks ALSA sequencer registration in `/proc/asound/seq/clients`.
+Bind adds the gadget client. Attach adds the host client. The test matches each
+new kernel client to its raw port by name and lifecycle, not by a fixed ID.
+Each has one bidirectional port. Detach removes only the host client. Unbind
+restores the initial clients and ports. No snapshot may show a subscription.
+The guest opens neither MIDI nor sequencer devices and sends no events.
+Registration does not prove event delivery.
