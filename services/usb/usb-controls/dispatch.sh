@@ -1,3 +1,18 @@
+# USB backends supply a fixed order and a silent owner_linked probe:
+# 0 linked, 1 absent, anything else failed. Never report a partial list.
+ordered_status() {
+    local cap names=''
+    for cap do
+        if owner_linked "$cap"; then
+            names="${names:+$names,}$cap"
+        elif [ "$?" != 1 ]; then
+            echo failed
+            return 0
+        fi
+    done
+    echo "ok ${names:-off}"
+}
+
 # Fixed owner hooks define capability policy, mutations and observed status.
 # Hooks set plan/applied in this scope. Never evaluate a client command.
 owner_dispatch() {

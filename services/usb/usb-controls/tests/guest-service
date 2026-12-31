@@ -1,14 +1,14 @@
 # PID 1 owns the disposable controller. Only the socket listener drops UID.
 [ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
 
-owner_status() {
-    local name fn names=''
-    for name in disk keyboard trackpad gamepad mtp midi ptp; do
-        fn=$(function_name "$name")
-        if [ -L "configs/c.1/$fn" ]; then names="${names:+$names,}$name"; fi
-    done
-    echo "ok ${names:-off}"
+owner_linked() {
+    local fn
+    fn=$(function_name "$1") || return 2
+    [ -d "configs/c.1" ] && [ -x "configs/c.1" ] || return 2
+    [ -L "configs/c.1/$fn" ]
 }
+
+owner_status() { ordered_status disk keyboard trackpad gamepad mtp midi ptp; }
 
 owner_known() { allowed "$1"; }
 

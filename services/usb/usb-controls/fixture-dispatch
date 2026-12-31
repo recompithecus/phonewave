@@ -16,16 +16,14 @@ owner_known() {
     esac
 }
 
-owner_status() {
-    local cap names=''
-    for cap in disk keyboard trackpad gamepad mtp; do
-        owner_known "$cap" || exit 1
-        if [ -L "$root/configs/c.1/$function_name" ]; then
-            names="${names:+$names,}$cap"
-        fi
-    done
-    echo "ok ${names:-off}"
+owner_linked() {
+    local function_name
+    owner_known "$1" || return 2
+    [ -d "$root/configs/c.1" ] && [ -x "$root/configs/c.1" ] || return 2
+    [ -L "$root/configs/c.1/$function_name" ]
 }
+
+owner_status() { ordered_status disk keyboard trackpad gamepad mtp; }
 
 # Revalidate even repeated requests under the CLI lock. No live responder or
 # session exists here: a failed adapter rolls back only its own change.

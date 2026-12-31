@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parents[1]
+subprocess.run(["sh", HERE / "tests/status"], check=True, timeout=5)
 subprocess.run([HERE / "tests/rollback"], check=True, timeout=5)
 NAMES = {'disk': 'mass_storage.disk', 'keyboard': 'hid.keyboard',
          'trackpad': 'hid.trackpad', 'gamepad': 'hid.gamepad', 'mtp': 'ffs.mtp'}
