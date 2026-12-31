@@ -6,7 +6,7 @@ import network
 if len(sys.argv)!=2:sys.exit(2)
 cmd=sys.argv[1]
 if cmd=='identity':
-    token=network.identity()
+    token=network.generation()
     if not token:sys.exit(1)
     print(token)
 elif cmd=='state':

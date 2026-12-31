@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Deterministic shell fixture. Never source a VM entry point or invoke an action.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ../../dispatch.sh
+source ../guest-owner
+source owner-hooks
+clock_now() { now=10; }
+owner_revoked() { :; }
+network_check() { check_record; }
+network_request() { network_dispatch "$1"; }
+
+declare -A backend=([ssh]=off [forward]=off [reverse]=off)
+duration=30
+current=7:0
+fault=none
+blocked=
+enables=0
+read_action() {
+    case $1 in
+        state) echo "${backend[$capability]}" ;;
+        identity)
+            case $fault in
+                read-error) echo 7:0; return 1 ;;
+                binary) printf '7:\0000\n' ;;
+                *) printf '%s\n' "$current" ;;
+            esac ;;
+        *) exit 1 ;;
+    esac
+}
+change_action() {
+    case $1 in
+        enable)
+            enables=$((enables+1))
+            backend[$capability]=active
+            # The operation completes synchronously after identity changed.
+            case $fault in
+                replaced) current=7:1 ;;
+                missing) current= ;;
+                malformed) current=7:01 ;;
+            esac ;;
+        disable)
+            [[ $blocked != "$capability" ]] || return 1
+            backend[$capability]=off ;;
+        *) exit 1 ;;
+    esac
+}
+expect() {
+    checked_request "$1"
+    [[ $reply == "$2" ]] || { echo "FAIL $capability: $1 -> $reply, wanted $2"; exit 1; }
+}
+
+for capability in ssh forward reverse; do
+    for current in '' 7 0:0 07:0 7: 7:01 :1 7:-1 7:1:2 '7:1 ' 2147483648:0 7:4294967296 \
+                   $'7:0\n' $'7:0\n7:1' $'7:0\r' '7:$(false)'; do
+        expect "enable $capability" failed
+    done
+    current=7:0
+    for fault in read-error binary; do expect "enable $capability" failed; done
+    [[ $enables == 0 && $cleanup_pending == no && -z $lease_host ]]
+    echo "PASS $capability strict generation grammar and action failure"
+    for fault in replaced missing malformed; do
+        current=7:0
+        expect "enable $capability" failed
+        [[ ${backend[$capability]} == off && $deadline == 0 && -z $lease_host ]]
+        echo "PASS $capability $fault during apply"
+    done
+    fault=none
+    current=2147483647:4294967295
+    expect "enable $capability" "ok $capability"
+    [[ $lease_host == "$current" ]]
+    expect "disable $capability" 'ok off'
+    for invalid in '' 7:00 7:1 8:0; do
+        current=7:0
+        expect "enable $capability" "ok $capability"
+        current=$invalid
+        expect "enable $capability" failed
+        [[ $last_reason == disconnect && -z $lease_host && $deadline == 0 ]]
+    done
+    echo "PASS $capability stale repeat after identity loss, malformed token or replacement"
+    current=7:0
+    expect "enable $capability" "ok $capability"
+    blocked=$capability
+    current=7:1
+    network_check
+    [[ $cleanup_pending == failed && $lease_host == 7:0 ]]
+    expect status failed
+    expect "enable $capability" failed
+    blocked=
+    expect "enable $capability" failed
+    expect status 'ok off'
+    expect "enable $capability" "ok $capability"
+    [[ $lease_host == 7:1 && $cleanup_pending == no ]]
+    owner_listener_lost
+    echo "PASS $capability cleanup interlock and explicit fresh grant"
+    enables=0
+done
+
+capability=dual
+source dual-records
+current=8:3
+expect 'enable ssh' 'ok ssh'
+expect 'enable forward' 'ok forward'
+expect status 'ok ssh forward'
+blocked=ssh
+current=8:4
+network_check
+[[ ${cleanup[ssh]} == failed && ${hosts[ssh]} == 8:3 ]]
+[[ ${cleanup[forward]} == no && -z ${hosts[forward]} && ${backend[forward]} == off ]]
+expect status failed
+blocked=
+expect status 'ok off'
+expect 'enable forward' 'ok forward'
+expect status 'ok forward'
+[[ ${hosts[forward]} == 8:4 && -z ${hosts[ssh]} ]]
+network_cleanup
+echo 'PASS dual independent stale records and cleanup'
+
+# Dummy controller hooks have no network generation. A planned rebind updates
+# the device number without renewing the existing grant.
+owner_identity() { echo "$current"; }
+owner_apply() { current=12; }
+capability=midi
+backend[midi]=active
+lease_host=11
+current=11
+deadline=23
+old=$session
+applied=yes
+owner_change enable midi
+[[ $lease_host == 12 && $deadline == 23 && $session == "$old" ]]
+echo 'PASS planned dummy rebind preserves deadline'

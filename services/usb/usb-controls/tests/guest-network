@@ -7,7 +7,7 @@ if [[ $capability != dual ]]; then
     [[ $capability == reverse || $capability == ssh || $capability == forward ]]
     [[ $action == "/etc/usb-test/$capability-action" && -x $action ]]
     owner_revoked() { :; }
-    network_check() { check_session; }
+    network_check() { check_record; }
     network_request() { network_dispatch "$1"; }
     network_cleanup() { network_stop; }
 fi
@@ -43,8 +43,7 @@ listener=$relay_PID
 exec 3<&"${relay[0]}" 4>&"${relay[1]}"
 while :; do
     if IFS= read -r -t 1 command <&3; then
-        network_check
-        network_request "$command"
+        checked_request "$command"
         printf '%s\n' "$reply" >&4
     else
         [[ $? -gt 128 ]] || break

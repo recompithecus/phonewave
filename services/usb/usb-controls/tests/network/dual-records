@@ -13,8 +13,8 @@ with_record() {
 }
 
 network_check() {
-    with_record ssh check_session
-    with_record forward check_session
+    with_record ssh check_record
+    with_record forward check_record
 }
 
 network_cleanup() {
