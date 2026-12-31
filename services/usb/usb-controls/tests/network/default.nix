@@ -76,7 +76,9 @@ pkgs.testers.runNixOSTest {
     '') files)}
     phone.succeed("cd /etc/usb-test; printf %s " + base64.b64encode(${builtins.toJSON (builtins.readFile ./pins)}.encode()).decode() + " | base64 -d | sha256sum -c -")
     phone.succeed('chmod 755 /etc/usb-test/reverse-action /etc/usb-test/ssh-action')
-    print(phone.succeed("timeout 185 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=175s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/reverse.py; rc=$?; cat /run/observe.log; exit $rc", timeout=195))
+    status, report = phone.execute("rc=0; timeout 185 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=175s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/reverse.py || rc=$?; cat /run/observe.log; exit $rc", timeout=195)
+    print(report, flush=True)
+    assert status == 0, status
     phone.copy_from_machine("/run/cases.json")
   '';
 }
