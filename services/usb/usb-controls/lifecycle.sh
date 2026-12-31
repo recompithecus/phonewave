@@ -88,9 +88,10 @@ change() {
     shift
     case $action in enable|disable) ;; *) return 1 ;; esac
     for capability do allowed "$capability" || return 1; done
+    # Disconnect itself may make a healthy responder exit normally.
+    if [ "$action" = disable ] && ! responder_alive; then failed=1; fi
     disconnect || return 2
     if [ "$action" = disable ]; then
-        if ! responder_alive; then failed=1; fi
         restore "$failed" "$@"
         return $?
     fi
