@@ -16,9 +16,15 @@ let
     type = "github";
   };
   pkgs = import (builtins.fetchTree pin) { system = "x86_64-linux"; };
+  # Cold boot installs the kit before the driver can run sha256sum -c.
+  # Resolve the same pinned source for that kit, rule generation and all trials.
+  usbInput = ../../usb_input.py;
+  inputHash = builtins.hashFile "sha256" usbInput;
+  pins = builtins.readFile ./pins;
+  inputPins = builtins.filter (pkgs.lib.hasSuffix "  usb_input.py") (pkgs.lib.splitString "\n" pins);
   # Read the actual guest controls, not copies in this test directory.
   files = [
-    ./guest.py ../../usb_input.py ./input_policy.py ./input_trial.py ./network.py ./reverse.py ./reverse-action
+    ./guest.py usbInput ./input_policy.py ./input_trial.py ./network.py ./reverse.py ./reverse-action
     ./forward-action ./forward_gate.py ./forward_trial.py ./forward-lease ../guest-forward
     ./ssh-action ./ssh_gate.py ./ssh_trial.py ../guest-ssh
     ../guest-dual ./dual_trial.py ./owner-hooks ./dual-records
@@ -27,10 +33,11 @@ let
     ++ pkgs.lib.optionals compat [ ./rndis/bind.py ./rndis/firewall_trial.py ];
   trial = if compat then "trial.py ${firewall}" else if inputOnly then "trial.py input-only" else if rndis then "trial.py" else if dual then "reverse.py dual" else "reverse.py";
 in
+assert inputPins == [ "${inputHash}  usb_input.py" ];
 pkgs.testers.runNixOSTest {
   name = "usb-reverse";
   nodes.phone = { lib, pkgs, ... }: {
-    imports = lib.optional compat (import ./compat.nix { automatic = cold != null; });
+    imports = lib.optional compat (import ./compat.nix { inherit usbInput; automatic = cold != null; });
     virtualisation = {
       memorySize = 768;
       cores = 1;
@@ -89,7 +96,7 @@ pkgs.testers.runNixOSTest {
     environment.etc."busybox".source = "${pkgs.pkgsStatic.busybox}/bin/busybox";
   };
   testScript = if cold != null then
-    "profile = ${builtins.toJSON cold}\n" + builtins.readFile ./cold.py
+    "profile = ${builtins.toJSON cold}\ninput_hash = ${builtins.toJSON inputHash}\n" + builtins.readFile ./cold.py
   else ''
     phone.start()
     phone.wait_for_unit("systemd-networkd.service")
@@ -100,7 +107,7 @@ pkgs.testers.runNixOSTest {
     payload = base64.b64encode(${builtins.toJSON (builtins.readFile file)}.encode()).decode()
     phone.succeed(f"echo {payload} | base64 -d > /etc/usb-test/${builtins.baseNameOf file}")
     '') files)}
-    phone.succeed("cd /etc/usb-test; printf %s " + base64.b64encode(${builtins.toJSON (builtins.readFile ./pins)}.encode()).decode() + " | base64 -d | sha256sum -c -")
+    phone.succeed("cd /etc/usb-test; printf %s " + base64.b64encode(${builtins.toJSON pins}.encode()).decode() + " | base64 -d | sha256sum -c -")
     phone.succeed('chmod 755 /etc/usb-test/forward-action /etc/usb-test/forward-lease /etc/usb-test/reverse-action /etc/usb-test/ssh-action')
     status, report = phone.execute("rc=0; timeout 220 systemd-run --wait --collect --unit=observe --setenv=PATH=$PATH --property=RuntimeMaxSec=210s --property=StandardOutput=file:/run/observe.log --property=StandardError=inherit /run/current-system/sw/bin/python3 -u /etc/usb-test/${trial} || rc=$?; cat /run/observe.log; exit $rc", timeout=230)
     print(report, flush=True)

@@ -28,6 +28,9 @@ def sample(name):
     return {**values, **row}
 
 
+kit_hash = get('sha256sum /etc/usb-test/usb_input.py').split()[0]
+assert kit_hash == input_hash
+print('KIT-SHA256', kit_hash, flush=True)
 boundary = sample('usb-boundary.service')
 kit = sample('usb-test-kit.service')
 sysinit = sample('sysinit.target')
