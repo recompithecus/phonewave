@@ -1,0 +1,4 @@
+# Bash. Fixed Forward-only entry point. Short lease only for this test VM.
+set -euo pipefail
+readonly capability=forward action=/etc/usb-test/forward-action duration=32
+. /etc/usb-test/guest-network
