@@ -1,0 +1,84 @@
+# Sourced only from the guarded PID 1 guest, for both standalone and composite MTP.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+transfer_operation() {
+    if [ "$fault" = bound ]; then
+        [ "$(cat UDC)" = dummy_udc.0 ] || exit 2
+        interface=/sys/bus/usb/devices/1-1:1.4
+        wait_for test -e "$interface/interface" || exit 2
+        [ "$(cat "$interface/interface")" = MTP ] || exit 2
+        echo 'FAULT: terminating enumerated responder on interface 4'
+        kill -KILL "$responder" || exit 2
+        # Stay active until supervision cancels this operation.
+        exec sleep 5
+    fi
+    if [ "$1" = 4 ]; then
+        disk_and_hid 5
+    fi
+    interface=/sys/bus/usb/devices/1-1:1.$1
+    wait_for test -e "$interface/interface"
+    [ "$(cat "$interface/bInterfaceClass")" = 06 ]
+    [ "$(cat "$interface/bInterfaceSubClass")" = 01 ]
+    [ "$(cat "$interface/bInterfaceProtocol")" = 01 ]
+    [ "$(cat "$interface/interface")" = MTP ]
+    echo "PASS FunctionFS: MTP interface $1 class 06/01/01"
+    [ "$(cat /sys/bus/usb/devices/1-1/speed)" = 480 ]
+    echo 'PASS negotiated high speed 480 Mbit/s'
+    cd /
+    [ ! -e /returned.txt ]
+    export LANG=C.UTF-8 GCONV_PATH=/gconv
+    echo 'USB synthetic roundtrip' > sample.txt
+    timeout 15 mtp-sendfile /sample.txt / > /send.log 2>&1 || { cat /send.log; exit 1; }
+    cat /send.log
+    handle=$(sed -n 's/^New file ID: \([0-9]*\).*/\1/p' /send.log)
+    [ "$handle" -gt 0 ]
+    cmp sample.txt /data/export/sample.txt
+    timeout 15 mtp-getfile "$handle" /returned.txt
+    cmp sample.txt returned.txt
+    echo 'PASS MTP: upload, exported bytes and download agree'
+    if [ "$1" = 4 ]; then timeout 20 python3 -BS /guest-publication.py; fi
+}
+
+mtp_roundtrip() {
+    new_export
+    with_transfer "$1"
+    cmp /sample.txt /data/export/sample.txt
+    echo 'PASS MTP: unbound, responder exited and export retained'
+    retain_export "$1"
+    rm /returned.txt
+}
+
+probe_mtp_absent() {
+    [ ! -e "/proc/$observed_pid" ]
+    for comm in /proc/[0-9]*/comm; do
+        [ "$(cat "$comm" 2>/dev/null || :)" != umtprd ]
+    done
+    [ ! -e /ffs ]
+    if grep -q ' - functionfs ' /proc/self/mountinfo; then exit 1; fi
+    [ ! -L configs/c.1/ffs.mtp ]
+    [ ! -e functions/ffs.mtp ]
+    [ ! -e /sys/bus/usb/devices/1-1:1.4 ]
+}
+
+probe_cleanup() {
+    probe_mtp_absent
+    [ "$(cat UDC)" = dummy_udc.0 ]
+    disk_and_hid 4
+}
+
+failed_transfer() {
+    fault=$1
+    new_export
+    cat /expected > /data/export/preserved
+    cat /expected > /data/staging/unfinished
+    if [ "$fault" = setup ]; then mv /sandbox/umtprd.conf /bad-config; fi
+    if with_transfer 4; then echo "missed fault: $fault"; exit 1; fi
+    if [ "$fault" = setup ]; then mv /bad-config /sandbox/umtprd.conf; fi
+    [ "$responder_status" = "$2" ]
+    probe_cleanup
+    cmp /expected /data/export/preserved
+    retain_export "$fault"
+    cmp /expected "/retained-$fault/staging/unfinished"
+    [ ! -e "/retained-$fault/export/unfinished" ]
+    echo "PASS fault=$fault status=$responder_status: reaped, unmounted, unlinked, bytes intact, disk and HID restored"
+    fault=none
+}

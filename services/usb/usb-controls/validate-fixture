@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import sys
+from fixture import run, validate
+
+if len(sys.argv) != 2:
+    sys.exit('usage: validate-fixture GADGET')
+run(validate)
