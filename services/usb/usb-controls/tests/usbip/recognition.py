@@ -45,6 +45,7 @@ def inventory():
         for pattern in (
             '/dev/video*',
             '/dev/snd/*',
+            '/proc/asound/card*/midi*',
             '/sys/class/sound/*',
             '/sys/class/video4linux/*',
             '/dev/media*',

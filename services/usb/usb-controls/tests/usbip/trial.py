@@ -26,6 +26,7 @@ if (
     raise SystemExit('requires the dedicated diskless USB/IP guest')
 
 sys.path.insert(0, '/')
+import midi
 from recognition import event, inventory, nodes, verify
 
 udc = P('/sys/class/udc/usbip-vudc.0')
@@ -62,7 +63,11 @@ def add(kind):
     f.mkdir()
     dirs = [g, c, f]
     links = []
-    if kind == 'uac2':
+    if kind == 'midi':
+        for key in ('in_ports', 'out_ports'):
+            (f / key).write_text('1')
+            assert (f / key).read_text().strip() == '1'
+    elif kind == 'uac2':
         for side in 'pc':
             for key, val in [('chmask', 1), ('srate', 48000), ('ssize', 2)]:
                 (f / (side + '_' + key)).write_text(str(val))
@@ -119,6 +124,9 @@ def exercise(parts):
     assert inventory() == baseline and not nodes() and not devices()
     print('BIND', list(parts))
     (g / 'UDC').write_text(udc.name)
+    midi_only = list(parts) == ['midi']
+    if midi_only:
+        original = midi.inspect_port(v)
     gadget = inventory()
     print('GADGET', gadget)
     assert len(nodes()) == len(parts)
@@ -135,6 +143,8 @@ def exercise(parts):
     target = 2 * len(parts)
 
     def ready():
+        if midi_only:
+            return midi.ready(h)
         return (
             sum(
                 p.resolve().is_relative_to(h)
@@ -148,7 +158,7 @@ def exercise(parts):
     [product] = devices()
     dev = product.parent
     assert dev.resolve().is_relative_to(h)
-    row = verify(dev, parts)
+    row = midi.verify(dev, v) if midi_only else verify(dev, parts)
     print('ATTACHED', inventory())
     (h / 'detach').write_text('0')
     assert wait(
@@ -160,6 +170,8 @@ def exercise(parts):
         ),
         fd,
     ), inventory()
+    if midi_only:
+        assert not midi.ready(h) and midi.inspect_port(v) == original == row['gadget']
     print('DETACHED', inventory())
     if fd is not None:
         os.close(fd)
@@ -187,7 +199,8 @@ def sequence(kinds, first):
     assert not list(g.parent.iterdir()) and inventory() == baseline and not devices()
     print('CLEAN', kinds, first)
     for row in rows:
-        print('ROW', json.dumps(dict(**row, removed_first=first, detached=True, stale=0)))
+        marker = 'MIDI' if kinds == ['midi'] else 'ROW'
+        print(marker, json.dumps(dict(**row, removed_first=first, detached=True, stale=0)))
 
 
 for k in ('uac2', 'uvc'):
@@ -195,3 +208,5 @@ for k in ('uac2', 'uvc'):
         sequence([k], k)
 for k in ('uac2', 'uvc'):
     sequence(['uac2', 'uvc'], k)
+
+sequence(['midi'], 'midi')

@@ -35,7 +35,7 @@ done
 ln -s "$python/bin/python3" "$root/bin/python3"
 python3 modules.py "$modules" "$root"
 install -m755 init "$root/init"
-install -m644 trial.py recognition.py "$root/"
+install -m644 trial.py recognition.py midi.py "$root/"
 touch "$root/usbip-media-initramfs"
 (cd "$root" && find . -print0 | cpio -o --null -H newc --owner=0:0) > "$work/initrd"
 timeout 105 "$qemu/bin/qemu-system-x86_64" -accel tcg -cpu max -m 512 -nodefaults \
@@ -44,4 +44,5 @@ timeout 105 "$qemu/bin/qemu-system-x86_64" -accel tcg -cpu max -m 512 -nodefault
     -append 'console=ttyS0 panic=1 quiet usbip_trial' | tee "$work/log"
 grep -q '^TRIAL-DONE' "$work/log"
 [[ $(grep -c '^ROW ' "$work/log") == 8 ]]
+[[ $(grep -c '^MIDI {' "$work/log") == 1 ]]
 if grep -Ei 'USB-GUEST-FAILED|BUG:|Oops:|WARNING: CPU:|Call Trace:|Kernel panic' "$work/log"; then exit 1; fi

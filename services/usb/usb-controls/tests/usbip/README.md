@@ -21,3 +21,14 @@ These checks do not send audio samples or video frames. They do not test
 stream timing, physical hardware or the production service.
 
 Ported from the isolated USB/IP trial at `082530d4f7cbc99aeed3c7275a88800f3845e5b2`.
+
+## Separate MIDI attachment
+
+After the eight media rows, the guest attaches MIDI alone with one port in
+and one out. The `MIDI` result requires `snd-usb-audio` on AudioControl and
+MIDIStreaming. The guest checks both raw MIDI device numbers and ALSA parents
+using stat and sysfs. It checks the port counts, byte counts and owner in
+procfs. Detach must leave the original gadget port. Unbind must restore the
+baseline. No MIDI device is opened, no events are sent and this does not test
+the ALSA sequencer. The separate dummy UDC test still requires an unbound
+host MIDI driver.

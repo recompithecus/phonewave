@@ -34,6 +34,7 @@ def modules(source, target):
         'vhci-hcd',
         'usb_f_uac2',
         'usb_f_uvc',
+        'usb_f_midi',
         'snd-usb-audio',
         'uvcvideo',
     ]:
