@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+source_path=$(timeout 25 nix eval --raw --offline --impure -f ../guest.nix --apply 'xs: (builtins.elemAt xs 10).src.outPath')
+echo "1daffa6c47952ecf85344b62dd16c7f3ab56b847db94a2d7981a531729a41b48  $source_path/tests/mtp_host.py" | sha256sum -c -
+source ./mtp-files
+python3 ../ramdisk-modules.py "$modules" "$root" configfs libcomposite dummy_hcd \
+    usb_f_rndis usb_f_acm usb_f_fs rndis_host cdc-acm usb_f_midi snd-usb-audio
+install -m644 ../guest-midi pause.py retained-switch "$source_path/tests/mtp_host.py" "$root/"
+install -m644 ../guest-publication.py "$root/guest_publication.py"
+boot_guest 'usb_dummy_test retained_base retained_switch'
+[[ $(grep -c '^ROW ' "$work/log") == 12 ]]
+[[ $(grep -c '^PASS isolation pid=' "$work/log") == 2 ]]
+grep -q '^PASS resumed upload and download' "$work/log"
+grep -q '^PASS-switch-clean' "$work/log"
+grep -q '^CONFLICT enable mtp preserved' "$work/log"
+grep -q '^CONFLICT enable midi preserved' "$work/log"

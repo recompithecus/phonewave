@@ -1,0 +1,20 @@
+#!/run/current-system/sw/bin/python3 -I
+import re
+import sys
+sys.path.insert(0, '/etc/usb-test')
+import ssh_gate as gate
+
+if len(sys.argv) == 3 and sys.argv[1] == 'enable' and re.fullmatch('[1-9][0-9]{0,9}', sys.argv[2]):
+    gate.enable(int(sys.argv[2]))
+    sys.exit(0)
+if len(sys.argv) != 2:
+    sys.exit(2)
+verb = sys.argv[1]
+if verb == 'identity':
+    print(gate.net.generation())
+elif verb == 'state':
+    print(gate.state())
+elif verb == 'disable':
+    gate.disable()
+else:
+    sys.exit(2)

@@ -1,0 +1,73 @@
+# These probes request changes only through the socket. PID 1 owns configfs.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+
+midi_absent() {
+    [ ! -L configs/c.1/midi.trial ] && [ ! -e functions/midi.trial ]
+}
+
+midi_composite() {
+    local name names='' before
+    request other 'enable midi' inaccessible
+    request root 'enable midi' denied
+    request owner 'enable midi 2' invalid
+    request owner 'send midi' invalid
+    request owner status 'ok off'
+    midi_absent
+    [ -z "$(cat UDC)" ]
+    for name in disk keyboard trackpad gamepad; do
+        names="${names:+$names,}$name"
+        request owner "enable $name" "ok $names"
+    done
+    before=$(cat "$host/devnum")
+    request owner 'enable midi' "ok $names,midi"
+    [ "$(cat "$host/devnum")" != "$before" ]
+    python3 -BS /guest-midi.py combined
+    disk_and_hid 6
+    before=$(cat "$host/devnum")
+    request owner 'disable midi' "ok $names"
+    midi_absent
+    [ "$(cat "$host/devnum")" != "$before" ]
+    python3 -BS /guest-midi.py restored
+    disk_and_hid 4
+    request owner 'enable midi' "ok $names,midi"
+    python3 -BS /guest-midi.py readded
+    kill -KILL "$listener"
+}
+
+midi_client() {
+    local original
+    request owner status 'ok off'
+    if [ "$1" = midi-listener ]; then midi_composite; return; fi
+    request owner 'enable midi' 'ok midi'
+    request owner status 'ok midi'
+    python3 -BS /guest-midi.py solo
+    original=$(cat "$host/devnum")
+    if [ "$1" = midi-disconnect ]; then echo 1 > "$port"; fi
+    wait_for midi_absent
+    wait_for test ! -e "$host"
+    [ -z "$(cat UDC)" ]
+    if [ "$1" = midi-disconnect ]; then echo 0 > "$port"; fi
+    sleep 1
+    request owner status 'ok off'
+    midi_absent
+    [ ! -e "$host" ]
+    request owner 'enable midi' 'ok midi'
+    [ "$(cat "$host/devnum")" != "$original" ]
+    python3 -BS /guest-midi.py solo
+    request owner 'disable midi' 'ok off'
+    kill -TERM "$listener"
+}
+
+midi_check() {
+    local initial=$session
+    last_reason=
+    supervise_service "midi-$1"
+    [ "$listener_status" = "$2" ]
+    [ "$last_reason" = "$1" ]
+    [ "$session" = "$((initial + $3))" ]
+    [ -z "$(cat UDC)" ] && [ ! -e "$host" ] && [ ! -e /run/usb-test ] || exit 1
+    for link in configs/c.1/*; do [ ! -L "$link" ]; done
+    for fn in functions/*; do [ ! -e "$fn" ]; done
+    [ -z "$lease_host" ] && [ "$deadline" = 0 ] || exit 1
+    echo "PASS MIDI $1: revoked, no functions, links, lease or listener"
+}
