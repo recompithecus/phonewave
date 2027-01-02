@@ -1,0 +1,41 @@
+# Only sourced by the retained PID 1 after both guest guards.
+[ "$$" = 1 ] && [ -f /usb-test-initramfs ] && [ -f /retained-base ] &&
+    [ -f /retained-mtp ] && [ "$optional" = mtp ] && [ -e /sys/class/udc/dummy_udc.0 ] || exit 1
+grep -qw retained_mtp /proc/cmdline || exit 1
+service_client() {
+    wait_for test -S /run/usb-test/control
+    request owner status 'ok off'
+    request root 'enable mtp' denied
+    request other 'enable mtp' inaccessible
+    request owner 'enable mtp /data' invalid
+    for name in disk keyboard trackpad gamepad midi ptp rndis acm; do
+        request owner "enable $name" invalid
+        request owner "disable $name" invalid
+    done
+    probe baseline
+    request owner 'enable mtp' 'ok mtp'
+    request owner status 'ok mtp'
+    probe transfer
+    (mtp_transfer 4)
+    request owner 'enable midi' invalid
+    request owner status 'ok mtp'
+    probe transferred
+    request owner 'disable mtp' 'ok off'
+    request owner status 'ok off'
+    probe revoke
+    kill -TERM "$listener"
+}
+base_ok
+connect
+supervise_service retained
+[ "$listener_status:$responder_status:$session:$deadline:$cleanup_pending" = 0:0:1:0:no ]
+[ -z "$lease_host" ] && [ ! -e /run/usb-test ] && [ ! -e /data ] || exit 1
+owner_stopped
+probe_mtp_absent
+cmp /sample.txt /retained-lease-1/export/sample.txt
+cmp /returned.txt /retained-lease-1/export/sample.txt
+[ "$(stat -c '%u:%a' /retained-lease-1)" = 0:700 ]
+echo PASS-retained-mtp-clean
+trap - EXIT
+echo TRIAL-DONE
+poweroff -f
